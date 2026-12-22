@@ -2,7 +2,8 @@ import {it,expect,vi,afterEach,beforeEach} from 'vitest';
 import {DatabaseSync} from 'node:sqlite';
 import {readFileSync,readdirSync} from 'node:fs';
 import {handleMcp} from '../lib/mcp/server';
-import {track} from '../lib/progress';
+import {setProgress,track} from '../lib/progress';
+import {encrypt} from '../lib/runtime/crypto';
 import {claimDelivery,finishDelivery,deliveryKey} from '../lib/events/dedup';
 import type {Env} from '../lib/runtime/config';
 
@@ -57,7 +58,7 @@ it('exposes optional native threads and sends short answers without Writing',asy
  const replies=requests.filter(r=>r.path.endsWith('/reply'));
  expect(replies[0].body).not.toHaveProperty('reply_in_thread');
  expect(replies[1].body.reply_in_thread).toBe(true);
- expect(requests.filter(r=>r.body?.reaction_type).map(r=>r.body.reaction_type.emoji_type)).toEqual(['GLANCE','GLANCE','DONE','DONE']);
+ expect(requests.filter(r=>r.body?.reaction_type).map(r=>r.body.reaction_type.emoji_type)).toEqual(['CheckMark','CheckMark','DONE','DONE']);
 });
 it('adds native OKR only to the bot reply; clears only that reaction after exact contextual confirmation',async()=>{
  const calls:{path:string,method:string,body:any}[]=[];
@@ -80,7 +81,7 @@ it('adds native OKR only to the bot reply; clears only that reaction after exact
  const post=calls.find(r=>r.path.endsWith('/reply'))!;
  expect(JSON.parse(post.body.content).text).toBe('Please confirm');
  expect(calls.filter(r=>r.path.endsWith('om_waiting1/reactions')).map(r=>r.body.reaction_type.emoji_type)).toEqual(['OKR']);
- expect(calls.filter(r=>r.body?.reaction_type).map(r=>r.body.reaction_type.emoji_type)).toEqual(['GLANCE','OnIt','OKR']);
+ expect(calls.filter(r=>r.body?.reaction_type).map(r=>r.body.reaction_type.emoji_type)).toEqual(['CheckMark','OnIt','OKR']);
  const now=Date.now(),clears=()=>calls.filter(x=>x.method==='DELETE'&&x.path.includes('om_waiting1'));
  await track(env,incoming('om_not_reply','允许'),now,now,'fixture');
  await track(env,incoming('om_other_chat','允许','om_waiting1','oc_unrelated'),now,now,'fixture');
@@ -91,7 +92,7 @@ it('adds native OKR only to the bot reply; clears only that reaction after exact
  await track(env,incoming('om_correct','允许','om_waiting1'),now,now,'fixture');
  expect(clears().map(r=>r.path)).toEqual(['im/v1/messages/om_waiting1/reactions/reaction-OKR']);
 });
-it('never reports reply failure or resends when just the waiting reaction fails; send failure marks ERROR',async()=>{
+it('never reports reply failure or resends when just the waiting reaction fails; send failure marks CrossMark',async()=>{
  let sends=0;
  const icons:string[]=[];
  vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
@@ -108,7 +109,7 @@ it('never reports reply failure or resends when just the waiting reaction fails;
  expect(result(await tool('feishu_reply',{message_id:'om_waitcase',text:'Review',outcome:'waiting'}))).toEqual({message_id:'om_waiting2',feedback:'waiting',waiting_reaction:'unavailable'});
  expect(sends).toBe(1);
  expect(result(await tool('feishu_reply',{message_id:'om_failcase',text:'Expected to fail'}))).toEqual({error:'feishu_55'});
- expect(icons).toContain('ERROR');expect(icons).not.toContain('DONE');
+ expect(icons).toContain('CrossMark');expect(icons).not.toContain('DONE');
 });
 it('reads only source-authorized standalone and rich-post images, rejecting malformed and oversized content',async()=>{
  const png=Buffer.from([137,80,78,71,13,10,26,10,0,0,0,0]);
@@ -403,7 +404,7 @@ it('sends five status samples into the verified source thread and marks only new
   return api({items:[{message_id:id,thread_id:'omt_fixture',chat_id:'oc_fixture',msg_type:'text',body:{content:'{}'},sender:{id:'sender',sender_type:'user'}}]});
  });
  await authorize(id,'group');
- const entries=[['read','GLANCE','已读'],['running','OnIt','在做了'],['waiting','OKR','待检查'],['done','DONE','已完成'],['failed','ERROR','错误']];
+ const entries=[['read','CheckMark','已读'],['running','OnIt','在做了'],['waiting','OKR','待检查'],['done','DONE','已完成'],['failed','CrossMark','错误']];
  for(const [i,[stage,emoji,label]] of entries.entries()){
   const p={message_id:id,stage};
   const first=await tool('feishu_status_preview',p);
@@ -415,7 +416,7 @@ it('sends five status samples into the verified source thread and marks only new
  expect(calls.filter(c=>c.path.endsWith('/reply')).map(c=>JSON.parse(c.body.content).text)).toEqual(entries.map(e=>e[2]));
  expect(new Set(calls.filter(c=>c.path.endsWith('/reply')).map(c=>c.body.uuid)).size).toBe(5);
  expect(db.prepare('SELECT COUNT(*) n FROM pending_reactions').get()).toEqual({n:0});
- expect(calls.filter(c=>c.path.endsWith(id+'/reactions')).map(c=>c.body.reaction_type.emoji_type)).toEqual(['GLANCE']);
+ expect(calls.filter(c=>c.path.endsWith(id+'/reactions')).map(c=>c.body.reaction_type.emoji_type)).toEqual(['CheckMark']);
  expect((await tool('feishu_status_preview',{message_id:id,stage:'custom'})).isError).toBe(true);
 });
 it('does not react to an off-thread reply or repeat uncertain sends/reactions',async()=>{
@@ -444,4 +445,56 @@ it('does not react to an off-thread reply or repeat uncertain sends/reactions',a
  thread=undefined;
  expect(result(await tool('feishu_status_preview',{message_id:id,stage:'done'})).error).toBe('status_preview_requires_verified_source_thread');
  expect(writes).toBe(3);expect(reacts).toBe(1);
+});
+it('removes legacy GLANCE and ERROR by stored bot reaction ID on the next real transition',async()=>{
+ const calls:{path:string,method:string,emoji?:string}[]=[];
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  const path=url.split('open-apis/')[1];
+  const emoji=init.body?JSON.parse(String(init.body)).reaction_type?.emoji_type:undefined;
+  calls.push({path,method:init.method!,emoji});
+  return api({reaction_id:'new-'+emoji});
+ });
+ await authorize('om_old_read');
+ await authorize('om_old_failed');
+ const update=db.prepare('UPDATE progress SET stage=?,reaction=? WHERE id=?');
+ update.run('read','old-bot-GLANCE',deliveryKey(env,'om_old_read','progress'));
+ update.run('failed','old-bot-ERROR',deliveryKey(env,'om_old_failed','progress'));
+ calls.length=0;
+ expect(await setProgress(env,'om_old_read','read')).toEqual({stage:'read'});
+ const markFail=()=>tool('feishu_progress',{message_id:'om_old_failed',stage:'failed'});
+ expect(result(await markFail())).toEqual({stage:'failed'});
+ expect(calls).toHaveLength(0);
+ for(let i=0;i<2;i++){
+  expect(await setProgress(env,'om_old_read','running')).toEqual({stage:'running'});
+  expect(await setProgress(env,'om_old_failed','done')).toEqual({stage:'done'});
+ }
+ expect(calls).toEqual([
+  {path:'im/v1/messages/om_old_read/reactions/old-bot-GLANCE',method:'DELETE',emoji:undefined},
+  {path:'im/v1/messages/om_old_read/reactions',method:'POST',emoji:'OnIt'},
+  {path:'im/v1/messages/om_old_failed/reactions/old-bot-ERROR',method:'DELETE',emoji:undefined},
+  {path:'im/v1/messages/om_old_failed/reactions',method:'POST',emoji:'DONE'}
+ ]);
+});
+it('does not overwrite, delete, or re-send legacy read and error preview examples',async()=>{
+ const original='om_legacy_preview';
+ const calls:{path:string,method:string}[]=[];
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  const path=url.split('open-apis/')[1];
+  calls.push({path,method:init.method!});
+  if(path.endsWith('/reactions'))return api({reaction_id:'source'});
+  return api({items:[{message_id:original,thread_id:'omt_fixture',chat_id:'oc_fixture',msg_type:'text',body:{content:'{}'},sender:{id:'sender',sender_type:'user'}}]});
+ });
+ await authorize(original,'group');
+ calls.length=0;
+ for(const [stage,id] of [['read','om_sample_GLANCE'],['failed','om_sample_ERROR']]){
+  const saved={status:'sent',stage,message_id:id,thread_id:'omt_fixture'};
+  const key=deliveryKey(env,original,'status-preview-job:'+stage);
+  const intent=deliveryKey(env,original,'status-preview-intent:'+stage);
+  const data=await encrypt(JSON.stringify(saved),env.SUBSCRIPTION_ENCRYPTION_KEY,key);
+  db.prepare('INSERT INTO topic_jobs(id,intent,created,result) VALUES(?,?,?,?)').run(key,intent,Date.now(),data);
+  expect(result(await tool('feishu_status_preview',{message_id:original,stage}))).toEqual(saved);
+ }
+ expect(calls.map(c=>c.method)).toEqual(['GET','GET']);
 });
