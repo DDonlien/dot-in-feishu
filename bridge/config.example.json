@@ -1,0 +1,6 @@
+{
+  "appId": "cli_REPLACE",
+  "sender": "ou_OWNER",
+  "bot": "ou_BOT",
+  "endpoint": "https://your-relay.example/api/event"
+}

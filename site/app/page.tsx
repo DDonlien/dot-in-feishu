@@ -1,0 +1,1 @@
+export default function Home(){return <main style={{maxWidth:600,margin:'14vh auto',padding:32}}><p style={{color:'#167163'}}>工作区 · 飞书</p><h1 style={{fontSize:42,fontWeight:650}}>FeishuDot</h1><p>仅处理已绑定账号的飞书消息。</p><a style={{color:'#1765b4'}} href="/setup">查看连接状态 →</a></main>}

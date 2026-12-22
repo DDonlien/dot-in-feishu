@@ -1,0 +1,51 @@
+const fs=require('node:fs'),crypto=require('node:crypto');
+const {appId,sender,bot,endpoint}=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'config.json'),'utf8'));
+if(!/^https:\/\/[a-z0-9.-]+\/api\/event$/.test(endpoint)||!/^cli_[a-z0-9]+$/.test(appId)||![sender,bot].every(x=>/^ou_[a-z0-9]+$/.test(x))||sender===bot)throw Error('missing configuration');
+function parse(input){
+ const m=input.message,who=input.sender;
+ if(!m||input.app_id!==appId||who?.sender_type!=='user'||who?.sender_id?.open_id!==sender)return;
+ const mentions_bot=!!m.mentions?.some(x=>x.id?.open_id===bot);
+ if(m.chat_type!=='p2p'&&!(m.chat_type==='group'&&mentions_bot))return;
+ if(!['text','post','file'].includes(m.message_type))return;
+ const content=JSON.parse(m.content);
+ const text=m.message_type==='post'?JSON.stringify(content):m.message_type==='file'?content.file_name:content.text;
+ if(typeof text!=='string'||text.length>24000)return;
+ return {message_id:m.message_id,conversation_id:m.chat_id,chat_type:m.chat_type,sender_id:sender,text,message_type:m.message_type,parent_id:m.parent_id||null,root_id:m.root_id||null,mentions_bot};
+}
+function status(state){console.log(new Date().toISOString(),state)}
+async function main(){
+ const appSecret=fs.readFileSync(process.env.CREDENTIALS_DIRECTORY?require('node:path').join(process.env.CREDENTIALS_DIRECTORY,'feishu') : 0,'utf8').trim();
+ if(!appSecret)throw Error('missing credential');
+ async function post(body){
+  const label='FeishuDot:sealed:1',key=crypto.createHmac('sha256',appSecret).update(label).digest();
+  const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',key,iv);
+  cipher.setAAD(Buffer.from(label));
+  const packet=JSON.stringify({time:Date.now(),body});
+  const encrypted=Buffer.concat([cipher.update(packet,'utf8'),cipher.final(),cipher.getAuthTag()]);
+  const encrypt=['v1',iv.toString('base64'),encrypted.toString('base64')].join('.');
+  const r=await fetch(endpoint,{method:'POST',redirect:'error',body:JSON.stringify({encrypt}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(9000)});
+  if(!r.ok)return r.status;
+  return (await r.json()).code===0?202:502;
+ }
+ if(await post('check')!==202)throw Error('no subscription');
+ status('subscription_active');
+ if(process.argv.includes('--check'))return;
+ const sdk=require('@larksuiteoapi/node-sdk');
+ const logger={trace(){},info(){},warn(){},error(){},debug(){},fatal(){}};
+ const events=new sdk.EventDispatcher({logger}).register({'im.message.receive_v1':async e=>{
+   try{
+    const data=parse(e);
+    if(!data)return;
+    const body=data;
+    for (const delay of [0,2500,10000]){
+     if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+     const code=await post(body).catch(()=>0);status('event_'+code);
+     if(code===202)break;
+    }
+   }catch{status('event_error')}
+ }});
+ const starting=setTimeout(()=>process.exit(1),90000);const ws=new sdk.WSClient({appId,appSecret,logger,autoReconnect:true,onReady:()=>{clearTimeout(starting);status('connected')},onReconnected:()=>{clearTimeout(starting);status('reconnected')},onReconnecting:()=>status('reconnecting'),onError:()=>status('connection_error')});
+ await ws.start({eventDispatcher:events});
+}
+if(require.main===module)main().catch(()=>{console.error('FeishuDot unavailable');process.exit(1)});
+module.exports={parse};

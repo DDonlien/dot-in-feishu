@@ -1,0 +1,1 @@
+{"scopes":{"tenant":["im:message.p2p_msg:readonly","im:message:send_as_bot","im:message.reactions:write_only","im:message:update"],"user":[]}}

@@ -1,0 +1,53 @@
+import {createHmac,createHash,createDecipheriv} from 'node:crypto';
+import {decrypt,equal} from '../runtime/crypto';
+import {type Env,boundedText} from '../runtime/config';
+import {payload} from '../feishu';
+import {count,ingest} from './delivery';
+
+export async function webhook(req:Request,env:Env,ctx?:Pick<ExecutionContext,'waitUntil'>){
+ const reject=()=>new Response(null,{status:403});
+ const key=env.FEISHU_ENCRYPT_KEY,token=env.FEISHU_VERIFY_TOKEN;
+ if(!key||!token)return reject();
+ const now=Date.now();
+ try{
+  const raw=await boundedText(req,300000);
+  const ts=req.headers.get('x-lark-request-timestamp'),nonce=req.headers.get('x-lark-request-nonce'),signature=req.headers.get('x-lark-signature');
+  const signed=!!(ts&&nonce&&signature&&/^\d{10}$/.test(ts)&&Math.abs(Number(ts)*1000-now)<300000&&equal(createHash('sha256').update(ts+nonce+key+raw).digest('hex'),signature));
+  const {encrypt}=JSON.parse(raw);
+  if(typeof encrypt!=='string')return reject();
+  if(encrypt.startsWith('v1.')){
+   if(!env.FEISHU_APP_SECRET||!env.OWNER_USER_ID||!env.SENDER_ID)return reject();
+   const k=createHmac('sha256',env.FEISHU_APP_SECRET).update('FeishuDot:sealed:1').digest('base64');
+   const packet=JSON.parse(await decrypt(encrypt,k,'FeishuDot:sealed:1'));
+   if(!Number.isSafeInteger(packet.time)||Math.abs(now-packet.time)>90000)return reject();
+   const ok=()=>Response.json({code:0});
+   if(packet.body==='check')return await count(env)>0?ok():new Response(null,{status:409});
+   const parsed=payload.safeParse(packet.body);
+   if(!parsed.success||parsed.data.sender_id!==env.SENDER_ID||(parsed.data.chat_type==='group'&&!parsed.data.mentions_bot))return reject();
+   const res=await ingest(env,parsed.data,now,now,'bridge',ctx);
+   return res.ok?ok():res;
+  }
+  const bytes=Buffer.from(encrypt,'base64');
+  const decipher=createDecipheriv('aes-256-cbc',createHash('sha256').update(key).digest(),bytes.subarray(0,16));
+  const data=JSON.parse(Buffer.concat([decipher.update(bytes.subarray(16)),decipher.final()]).toString());
+  if(data.type==='url_verification'&&typeof data.challenge==='string'&&equal(data.token,token))return Response.json({challenge:data.challenge});
+  const h=data.header;
+  if(!signed||!h||!equal(h.token,token)||h.app_id!==env.APP_ID)return reject();
+  const ack=()=>Response.json({code:0});
+  if(h.event_type!=='im.message.receive_v1')return ack();
+  const {message:m,sender}=data.event;
+  if(sender.sender_type!=='user'||sender.sender_id?.open_id!==env.SENDER_ID)return ack();
+  const mentions_bot=!!m.mentions?.some((x:{id?:{open_id?:string}})=>x.id?.open_id===env.BOT_ID);
+  if(m.chat_type!=='p2p'&&!(m.chat_type==='group'&&mentions_bot))return ack();
+  if(!['text','post','file'].includes(m.message_type))return ack();
+  const c=JSON.parse(m.content);
+  const text=m.message_type==='post'?JSON.stringify(c):m.message_type==='file'?c.file_name:c.text;
+  const p=payload.safeParse({message_id:m.message_id,conversation_id:m.chat_id,chat_type:m.chat_type,sender_id:env.SENDER_ID,text,message_type:m.message_type,parent_id:m.parent_id||null,root_id:m.root_id||null,mentions_bot});
+  if(!p.success)return ack();
+  const created=Number(m.create_time)||now;
+  if(created<now-3*3600000||created>now+300000)return ack();
+  const job=ingest(env,p.data,now,created,'webhook');
+  if(ctx)ctx.waitUntil(job);else await job;
+  return ack();
+ }catch{return reject()}
+}

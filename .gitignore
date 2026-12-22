@@ -1,0 +1,13 @@
+**/.env*
+**/node_modules/
+**/config.json
+**/*.dpapi
+**/secret
+**/.vercel/
+**/.wrangler/
+**/dist/
+**/*.log
+**/*.tsbuildinfo
+**/.next/
+site-values.local.json
+DEPLOYMENT.local.md

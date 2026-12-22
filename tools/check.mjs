@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,copyFileSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createRequire} from 'node:module';
+import {spawnSync} from 'node:child_process';
+import {createHmac,createDecipheriv} from 'node:crypto';
+import relay from '../relay/api/event.js';
+const require=createRequire(import.meta.url);
+const {match}=require('../bridge/pair.cjs');
+const appId='cli_fixture',sender='ou_fixture',bot='ou_testbot',endpoint='https://relay.example/api/event';
+const e={app_id:appId,sender:{sender_type:'user',sender_id:{open_id:sender}},message:{chat_type:'p2p',message_type:'text',content:'{"text":"PAIR-demo"}'}};
+assert.equal(match(e,appId,'PAIR-demo'),sender);
+assert.equal(match(e,appId,'wrong'),undefined);
+assert.equal(match(e,'cli_other','PAIR-demo'),undefined);
+assert.equal(match({...e,message:{...e.message,chat_type:'group'}},appId,'PAIR-demo'),undefined);
+console.log('Pairing filters OK');
+const dir=mkdtempSync(join(tmpdir(),'feishudot-'));
+try{
+ for(const f of ['bridge.cjs','test.cjs'])copyFileSync(new URL('../bridge/'+f,import.meta.url),join(dir,f));
+ writeFileSync(join(dir,'config.json'),JSON.stringify({appId,sender,bot,endpoint}));
+ const run=(args,input)=>{const r=spawnSync(process.execPath,args,{cwd:dir,input,encoding:'utf8',env:{SystemRoot:process.env.SystemRoot,Path:process.env.Path}});assert.equal(r.status,0,r.stderr);return r.stdout};
+ console.log(run(['test.cjs']).trim());
+ writeFileSync(join(dir,'mock.cjs'),`global.fetch=async(url,init)=>{if(url!=='https://relay.example/api/event')throw Error();console.log(init.body);return Response.json({code:0})}`);
+ const raw=run(['-r','./mock.cjs','bridge.cjs','--check'],'dummy-only').split('\n')[0];
+ assert(!raw.includes('dummy-only')&&!raw.includes('check'));
+ process.env.FEISHUDOT_SITE='https://kit.example.chatgpt.site';
+ let calls=0;
+ globalThis.fetch=async(url,init)=>{
+  assert.equal(url,process.env.FEISHUDOT_SITE+'/feishu/webhook');assert.equal(init.body,raw);
+  assert(!init.headers.has('authorization'));assert(!init.headers.has('cookie'));
+  const [version,iv,data]=JSON.parse(init.body).encrypt.split('.');
+  assert.equal(version,'v1');
+  const label='FeishuDot:sealed:1',key=createHmac('sha256','dummy-only').update(label).digest();
+  const b=Buffer.from(data,'base64'),c=createDecipheriv('aes-256-gcm',key,Buffer.from(iv,'base64'));
+  c.setAAD(Buffer.from(label));c.setAuthTag(b.subarray(-16));
+  const p=JSON.parse(Buffer.concat([c.update(b.subarray(0,-16)),c.final()]).toString());
+  assert.equal(p.body,'check');calls++;return Response.json({code:0});
+ };
+ const post=body=>relay(new Request(endpoint,{method:'POST',headers:{authorization:'test',cookie:'test'},body}));
+ assert.equal((await post('{}')).status,403);
+ assert.equal((await post(raw)).status,200);
+ process.env.FEISHUDOT_SITE='https://blocked.example';
+ assert.equal((await post(raw)).status,503);
+ assert.equal(calls,1);
+ console.log('Sealed bridge and fixed-destination relay OK');
+}finally{rmSync(dir,{recursive:true,force:true})}

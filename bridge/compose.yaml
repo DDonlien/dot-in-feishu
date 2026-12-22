@@ -1,0 +1,26 @@
+services:
+  bridge:
+    image: node:24-bookworm-slim
+    restart: unless-stopped
+    user: "${BRIDGE_UID:-1000}:${BRIDGE_GID:-1000}"
+    working_dir: /app
+    command: ["node", "bridge.cjs"]
+    init: true
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      CREDENTIALS_DIRECTORY: /run/secrets
+    volumes:
+      - ./bridge.cjs:/app/bridge.cjs:ro
+      - ./config.json:/app/config.json:ro
+      - ./node_modules:/app/node_modules:ro
+    secrets: [feishu]
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"
+secrets:
+  feishu:
+    file: ${FEISHU_SECRET_FILE:?Specify protected credential path}
