@@ -24,7 +24,6 @@ it('only claims an incoming message once',async()=>{
 });
 import {createHash,createCipheriv,randomBytes} from 'node:crypto';
 import {webhook} from '../lib/events/webhook';
-import {track,setProgress} from '../lib/progress';
 import {vi} from 'vitest';
 Object.assign(env,{FEISHU_VERIFY_TOKEN:'test',FEISHU_ENCRYPT_KEY:'localfixture',APP_ID:'test',BOT_ID:'bot'});
 function event(value:unknown,signed=true){
@@ -44,28 +43,6 @@ it('rejects wrong signatures and app ids, ignores other senders',async()=>{
  expect((await webhook(event(v),env)).status).toBe(200);
  v.header.app_id='other';
  expect((await webhook(event(v),env)).status).toBe(403);
-});
-it('deduplicates reads, replaces only bot reactions, clears a waiting DM on next response',async()=>{
- const calls:string[]=[];
- vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
-  if(url.includes('tenant_access_token'))return Response.json({code:0,tenant_access_token:'fake',expire:7200});
-  if(init.method==='GET')return Response.json({code:0,data:{items:[{sender:{sender_type:'app'},message_id:'om_question',msg_type:'text',body:{content:JSON.stringify({text:'⭕️ 请确认'})}}]}});
-  if(init.method==='PUT'){calls.push(JSON.parse(JSON.parse(String(init.body)).content).text);return Response.json({code:0})}
-  calls.push(init.method==='DELETE'?'remove':JSON.parse(String(init.body)).reaction_type.emoji_type);
-  return Response.json({code:0,data:{reaction_id:'bot-test'}});
- });
- try{
- const t=Date.now();
- await track(env,msg,t,t,'webhook');await track(env,msg,t,t,'webhook');
- for(const phase of ['thinking','codex','writing','waiting'] as const)await setProgress(env,msg.message_id,phase,phase==='waiting'?'om_question':undefined);
- expect(calls).toEqual(['GLANCE','remove','THINKING','remove','OnIt','remove','Typing','remove','OneSecond']);
- await track(env,{...msg,message_id:'om_another'},t+1,t+1,'webhook');
- expect(calls).toContain('请确认');
- expect(db.prepare("select count(*) n from progress where stage='waiting'").get()?.n).toBe(0);
- await setProgress(env,'om_another','done');
- await setProgress(env,'om_another','thinking');
- expect(calls.at(-1)).toBe('DONE');
- }finally{vi.unstubAllGlobals()}
 });
 import {encrypt as seal} from '../lib/runtime/crypto';
 it('accepts authenticated bridge packets and rejects stale, foreign and altered data',async()=>{

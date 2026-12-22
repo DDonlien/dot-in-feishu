@@ -1,0 +1,387 @@
+import {it,expect,vi,afterEach,beforeEach} from 'vitest';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,readdirSync} from 'node:fs';
+import {handleMcp} from '../lib/mcp/server';
+import {track} from '../lib/progress';
+import {claimDelivery,finishDelivery,deliveryKey} from '../lib/events/dedup';
+import type {Env} from '../lib/runtime/config';
+
+let db:DatabaseSync,env:Env;
+beforeEach(()=>{
+ db=new DatabaseSync(':memory:');
+ for(const f of readdirSync('drizzle').filter(f=>f.endsWith('.sql')).sort())db.exec(readFileSync('drizzle/'+f,'utf8'));
+ env={APP_ID:'fixture',BOT_ID:'bot',OWNER_USER_ID:'owner',FEISHU_APP_SECRET:'test-only',SENDER_ID:'sender',SITES_IDENTITY_VERIFIED:'true',
+  SUBSCRIPTION_ENCRYPTION_KEY:Buffer.alloc(32,2).toString('base64'),
+  DB:{prepare(sql:string){return {bind(...args:string[]){return {first:()=>db.prepare(sql).get(...args),run:()=>db.prepare(sql).run(...args),all:()=>({results:db.prepare(sql).all(...args)})}}}}}} as unknown as Env;
+});
+afterEach(()=>{vi.unstubAllGlobals();db.close()});
+function incoming(message_id:string,text='request',parent_id:string|null=null,conversation_id='oc_fixture'){
+ return {message_id,text,parent_id,root_id:null,conversation_id,message_type:'text'};
+}
+async function authorize(id:string,chat_type='p2p'){
+ const now=Date.now();
+ const claim=await claimDelivery(env,id,'source',now);
+ if(!claim)throw Error('test authorization not inserted');
+ await finishDelivery(env,claim,'delivered',now);
+ await track(env,{...incoming(id),chat_type},now,now,'fixture');
+}
+async function rpc(method:string,params?:object,owner='owner'){
+ const response=await handleMcp(new Request('https://example.invalid/mcp',{method:'POST',headers:{
+  'content-type':'application/json','mcp-protocol-version':'2026-07-28','mcp-method':method,...(method==='tools/call'?{'mcp-name':(params as {name:string}).name}:{}),'accept':'application/json, text/event-stream','oai-authenticated-user-id':owner},
+  body:JSON.stringify({jsonrpc:'2.0',id:1,method,params:{...params,_meta:{'io.modelcontextprotocol/protocolVersion':'2026-07-28','io.modelcontextprotocol/clientCapabilities':{}}}})}),env);
+ if(response.status!==200)throw Error('unexpected MCP status '+response.status+' '+await response.text());
+ const text=await response.text();
+ return JSON.parse(text.startsWith('event:')?text.split('\n').find(l=>l.startsWith('data:'))!.slice(5):text).result;
+}
+const tool=(name:string,args:object)=>rpc('tools/call',{name,arguments:args});
+const result=(r:{content:{text:string}[]})=>JSON.parse(r.content[0].text);
+const api=(data:object)=>Response.json({code:0,data});
+const token=()=>Response.json({code:0,tenant_access_token:'fake',expire:7200});
+it('exposes optional native threads and sends short answers without Writing',async()=>{
+ let count=0;
+ const requests:{path:string,method:string,body:any}[]=[];
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  requests.push({path:url.split('open-apis/')[1],method:init.method!,body:init.body?JSON.parse(String(init.body)):null});
+  if(url.endsWith('/reply'))return api({message_id:'om_reply'+count++,...(requests.at(-1)?.body.reply_in_thread?{thread_id:'omt_fixture',parent_id:'om_source1'}:{})});
+  return api({reaction_id:'fixture'});
+ });
+ const list=await rpc('tools/list');
+ expect(list.tools.map((t:{name:string})=>t.name)).toContain('feishu_read_image');
+ expect(list.tools.find((t:{name:string})=>t.name==='feishu_reply').inputSchema.properties.reply_in_thread.type).toBe('boolean');
+ await authorize('om_source0');await authorize('om_source1');
+ const a=await tool('feishu_reply',{message_id:'om_source0',text:'Short'});
+ const b=await tool('feishu_reply',{message_id:'om_source1',text:'In thread',reply_in_thread:true});
+ expect(result(a)).toEqual({message_id:'om_reply0',feedback:'done'});
+ expect(result(b)).toEqual({message_id:'om_reply1',feedback:'done',thread_id:'omt_fixture'});
+ const replies=requests.filter(r=>r.path.endsWith('/reply'));
+ expect(replies[0].body).not.toHaveProperty('reply_in_thread');
+ expect(replies[1].body.reply_in_thread).toBe(true);
+ expect(requests.filter(r=>r.body?.reaction_type).map(r=>r.body.reaction_type.emoji_type)).toEqual(['GLANCE','GLANCE','DONE','DONE']);
+});
+it('adds native OKR only to the bot reply; clears only that reaction after exact contextual confirmation',async()=>{
+ const calls:{path:string,method:string,body:any}[]=[];
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  calls.push({path:url.split('open-apis/')[1],method:init.method!,body:init.body?JSON.parse(String(init.body)):null});
+  if(url.endsWith('/reply'))return api({message_id:'om_waiting1'});
+  if(init.method==='DELETE')return api({});
+  return api({reaction_id:'reaction-'+calls.at(-1)?.body.reaction_type?.emoji_type});
+ });
+ await authorize('om_request');
+ const ask={message_id:'om_request',text:'Please confirm',outcome:'waiting'};
+ for(const stage of ['thinking','running','codex','writing']){
+  expect(result(await tool('feishu_progress',{message_id:'om_request',stage}))).toEqual({stage});
+ }
+ const waiting=await tool('feishu_reply',ask);
+ expect(result(waiting)).toEqual({message_id:'om_waiting1',feedback:'waiting',waiting_reaction:'present'});
+ const waitingAgain=await tool('feishu_reply',ask);
+ expect(result(waitingAgain).waiting_reaction).toBe('present');
+ const post=calls.find(r=>r.path.endsWith('/reply'))!;
+ expect(JSON.parse(post.body.content).text).toBe('Please confirm');
+ expect(calls.filter(r=>r.path.endsWith('om_waiting1/reactions')).map(r=>r.body.reaction_type.emoji_type)).toEqual(['OKR']);
+ expect(calls.filter(r=>r.body?.reaction_type).slice(0,4).map(r=>r.body.reaction_type.emoji_type)).toEqual(['GLANCE','THINKING','OnIt','Typing']);
+ const now=Date.now(),clears=()=>calls.filter(x=>x.method==='DELETE'&&x.path.includes('om_waiting1'));
+ await track(env,incoming('om_not_reply','允许'),now,now,'fixture');
+ await track(env,incoming('om_other_chat','允许','om_waiting1','oc_unrelated'),now,now,'fixture');
+ await track(env,incoming('om_was_ok','OK','om_waiting1'),now,now,'fixture');
+ await track(env,incoming('om_wrong_parent','允许','om_request'),now,now,'fixture');
+ expect(clears()).toHaveLength(0);
+ await track(env,incoming('om_correct','允许','om_waiting1'),now,now,'fixture');
+ await track(env,incoming('om_correct','允许','om_waiting1'),now,now,'fixture');
+ expect(clears().map(r=>r.path)).toEqual(['im/v1/messages/om_waiting1/reactions/reaction-OKR']);
+});
+it('never reports reply failure or resends when just the waiting reaction fails; send failure marks ERROR',async()=>{
+ let sends=0;
+ const icons:string[]=[];
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.endsWith('/reply')){
+   sends++;
+   return url.includes('om_failcase')?Response.json({code:55}):api({message_id:'om_waiting2'});
+  }
+  if(init.method==='DELETE')return api({});
+  const emoji=JSON.parse(String(init.body)).reaction_type.emoji_type;icons.push(emoji);
+  return emoji==='OKR'?Response.json({code:78}):api({reaction_id:'fixture'});
+ });
+ await authorize('om_waitcase');await authorize('om_failcase');
+ expect(result(await tool('feishu_reply',{message_id:'om_waitcase',text:'Review',outcome:'waiting'}))).toEqual({message_id:'om_waiting2',feedback:'waiting',waiting_reaction:'unavailable'});
+ expect(sends).toBe(1);
+ expect(result(await tool('feishu_reply',{message_id:'om_failcase',text:'Expected to fail'}))).toEqual({error:'feishu_55'});
+ expect(icons).toContain('ERROR');expect(icons).not.toContain('DONE');
+});
+it('reads only source-authorized standalone and rich-post images, rejecting malformed and oversized content',async()=>{
+ const png=Buffer.from([137,80,78,71,13,10,26,10,0,0,0,0]);
+ const fetched:string[]=[];
+ let source:{type:string,content:string,sender?:string}={type:'image',content:'{"image_key":"img_ok"}'};
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.endsWith('/reactions'))return api({reaction_id:'fixture'});
+  fetched.push(url);
+  if(url.includes('/resources/')){
+   if(url.includes('img_large'))return new Response(png,{headers:{'content-type':'image/png','content-length':'2097153'}});
+   if(url.includes('img_stream'))return new Response(new Uint8Array(2097153),{headers:{'content-type':'image/png'}});
+   if(url.includes('img_html'))return new Response('<html>',{headers:{'content-type':'image/png'}});
+   if(url.includes('file_voice'))return new Response('fixture-audio',{headers:{'content-type':'audio/ogg'}});
+   if(url.includes('file_video'))return new Response('fixture-video',{headers:{'content-type':'video/mp4'}});
+   return new Response(png,{headers:{'content-type':'application/octet-stream'}});
+  }
+  expect(init.method).toBe('GET');
+  return api({items:[{message_id:'om_image01',msg_type:source.type,sender:{id:source.sender??'sender',sender_type:'user'},body:{content:source.content}}]});
+ });
+ const read=(index?:number)=>tool('feishu_read_image',{message_id:'om_image01',index});
+ expect(result(await read())).toEqual({error:'not_received_or_expired'});
+ expect(fetched).toHaveLength(0);
+ await authorize('om_image01');
+ expect((await read()).content).toEqual([{type:'image',data:png.toString('base64'),mimeType:'image/png'}]);
+ expect(fetched.at(-1)).toMatch(/om_image01\/resources\/img_ok\?type=image$/);
+ source={type:'post',content:JSON.stringify({zh_cn:{content:[[{tag:'img',image_key:'img_first'},{tag:'a',href:'https://example.invalid',image_key:'img_unrelated'},{tag:'img',image_key:'img_second'}]]}})};
+ expect((await read(1)).content[0].type).toBe('image');expect(fetched.at(-1)).toContain('img_second');
+ expect(result(await read(2))).toEqual({error:'invalid_resource_index'});
+ expect(fetched.some(x=>x.includes('img_unrelated'))).toBe(false);
+ expect((await tool('feishu_read_image',{message_id:'om_image01',image_key:'img_unrelated'})).isError).toBe(true);
+ for(const [key,error] of [['../foreign','unsupported_or_missing_message_resource'],['img_large','resource_too_large'],['img_stream','resource_too_large'],['img_html','unsupported_image_mime']]){
+  source={type:'image',content:JSON.stringify({image_key:key})};
+  expect(result(await read())).toEqual({error});
+ }
+ source={type:'post',content:'broken'};
+ expect(result(await read())).toEqual({error:'malformed_message_content'});
+ source={type:'image',content:'{"image_key":"img_ok"}',sender:'someone'};
+ expect(result(await read())).toEqual({error:'not_owner_message'});
+ const resource=()=>tool('feishu_read_resource',{message_id:'om_image01'});
+ source={type:'audio',content:'{"file_key":"file_voice"}'};
+ expect((await resource()).content[0].type).toBe('audio');
+ source={type:'media',content:'{"file_key":"file_video"}'};
+ expect((await resource()).content[0].resource.mimeType).toBe('video/mp4');
+ source={type:'merge_forward',content:'{"file_key":"nested","id":"opaque"}'};
+ expect(result(await resource())).toEqual({error:'unsupported_or_missing_message_resource'});
+ expect(result(await tool('feishu_read_message',{message_id:'om_image01'}))).toEqual({message_id:'om_image01',message_type:'merge_forward',source_content:{file_key:'nested',id:'opaque'}});
+ expect(fetched.some(x=>x.includes('/resources/nested'))).toBe(false);
+});
+
+it('lists only the authorized source group tabs and preserves internal tab URIs',async()=>{
+ let returnedChat='oc_fixture';
+ const calls:string[]=[];
+ vi.stubGlobal('fetch',async(url:string)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.endsWith('/reactions'))return api({reaction_id:'fixture'});
+  calls.push(url);
+  if(url.endsWith('/list_tabs'))return api({chat_tabs:[{tab_type:'doc',tab_name:'Doc',tab_content:{doc:'https://example.feishu.cn/wiki/Wiki123'}}]});
+  return api({items:[{message_id:url.split('/').at(-1),chat_id:returnedChat,msg_type:'text',sender:{id:'sender',sender_type:'user'},body:{content:'{"text":"tabs"}'}}]});
+ });
+ await authorize('om_group01','group');await authorize('om_direct1');
+ const list=(id:string)=>tool('feishu_read_chat_tabs',{message_id:id});
+ expect(result(await list('om_group01'))).toEqual({conversation_id:'oc_fixture',tabs:[{tab_type:'doc',tab_name:'Doc',tab_content:{doc:'https://example.feishu.cn/wiki/Wiki123'}}]});
+ expect(calls.at(-1)).toMatch(/oc_fixture\/chat_tabs\/list_tabs$/);
+ expect(result(await list('om_direct1'))).toEqual({error:'not_verified_group_source'});
+ returnedChat='oc_othergroup';
+ expect(result(await list('om_group01'))).toEqual({error:'not_verified_group_source'});
+ expect(result(await list('om_foreign'))).toEqual({error:'not_received_or_expired'});
+ expect(calls.filter(u=>u.endsWith('/list_tabs'))).toHaveLength(1);
+});
+it('reads exact linked Docx and Wiki from an owner DM using only official fixed APIs',async()=>{
+ const doc='https://example.feishu.cn/docx/Doc123?from=message#block1';
+ const wiki='https://example.feishu.cn/wiki/Wiki123';
+ const foreign='https://example.invalid/docx/Doc123';
+ const base='https://example.feishu.cn/base/Base123?table=tbl_fixture';
+ const calls:string[]=[];
+ vi.stubGlobal('fetch',async(url:string)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.endsWith('/reactions'))return api({reaction_id:'fixture'});
+  calls.push(url);
+  if(url.endsWith('/raw_content'))return api({content:'fixture document'});
+  if(url.includes('/get_node?'))return api({node:{obj_type:'docx',obj_token:'FromWiki123'}});
+  return api({items:[{message_id:url.split('/').at(-1),msg_type:'text',sender:{id:'sender',sender_type:'user'},
+   body:{content:JSON.stringify({text:[doc,wiki,foreign,base].join(' ')})}}]});
+ });
+ await authorize('om_doclink');await authorize('om_group01','group');
+ const read=(url:string,id='om_doclink')=>tool('feishu_read_linked_document',{message_id:id,url});
+ expect(result(await read(doc))).toEqual({url:doc,content:'fixture document'});
+ expect(calls.at(-1)).toMatch(/docx\/v1\/documents\/Doc123\/raw_content$/);
+ expect(result(await read(wiki))).toEqual({url:wiki,content:'fixture document'});
+ expect(calls.at(-1)).toMatch(/docx\/v1\/documents\/FromWiki123\/raw_content$/);
+ expect(result(await read(doc,'om_group01'))).toEqual({error:'protected_link_requires_owner_dm'});
+ expect(result(await read(doc.replace('Doc123','Doc999')))).toEqual({error:'link_not_on_source_message'});
+ for(const url of [foreign,base])expect(result(await read(url))).toEqual({error:'unsupported_document_link'});
+ expect(calls.every(url=>url.startsWith('https://open.feishu.cn/open-apis/'))).toBe(true);
+});
+it('exposes only documented, source-authorized Feishu content API reads and rejects forged writes',async()=>{
+ const calls:{url:string,method:string,body?:string}[]=[];
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.endsWith('/reactions'))return api({reaction_id:'fixture'});
+  calls.push({url,method:init.method!,body:typeof init.body==='string'?init.body:undefined});
+  if(url.endsWith('/messages/om_group02'))return api({items:[{message_id:'om_group02',chat_id:'oc_fixture',msg_type:'text',sender:{id:'sender',sender_type:'user'},body:{content:'{"text":"tabs"}'}}]});
+  if(url.includes('Blocked123'))return Response.json({code:99991672});
+  return api({fixture:true});
+ });
+ await authorize('om_editdoc');await authorize('om_group02','group');
+ const read=(path:string,message_id='om_editdoc',extra={})=>tool('feishu_content_read',{message_id,path,method:'GET',...extra});
+ const listed=await rpc('tools/list');
+ expect(listed.tools.map((t:{name:string})=>t.name)).not.toContain('feishu_content_write');
+ expect(listed.tools.map((t:{name:string})=>t.name)).toEqual(expect.arrayContaining(['feishu_reply','feishu_progress','feishu_create_topic','feishu_get_context']));
+ const unaudited={message_id:'om_editdoc',path:'docx/v1/documents/Doc123/blocks/Block1',body:{text:'forged'},confirm_write:true};
+ const before=calls.length;
+ expect((await tool('feishu_content_write',{...unaudited,method:'PATCH'}))?.isError??true).toBe(true);
+ expect((await tool('feishu_content_read',{...unaudited,method:'POST'})).isError).toBe(true);
+ expect(result(await read('docx/v1/documents/Doc123/blocks/Block1','om_editdoc',{method:'POST',body:{text:'forged'}}))).toEqual({error:'unsupported_feishu_api_operation'});
+ expect(result(await read('im/v1/chats/oc_fixture/chat_tabs/update_tabs','om_group02',{method:'POST',body:{tab_name:'forged'}}))).toEqual({error:'unsupported_feishu_api_operation'});
+ expect(calls).toHaveLength(before);
+ expect(result(await read('bitable/v1/apps/App1/tables/Table1/records/search','om_editdoc',{method:'POST',body:{field_names:['Title']}}))).toEqual({data:{fixture:true}});
+ expect(result(await read('im/v1/chats/oc_fixture/chat_tabs/list_tabs','om_group02'))).toEqual({data:{fixture:true}});
+ expect(result(await read('im/v1/chats/oc_foreign/chat_tabs/list_tabs','om_group02'))).toEqual({error:'wrong_source_group'});
+ expect(result(await read('docx/v1/documents/Doc123/raw_content','om_group02'))).toEqual({error:'content_api_requires_owner_dm'});
+ expect(result(await read('docx/v1/documents/Doc123/raw_content'))).toEqual({data:{fixture:true}});
+ expect(result(await read('docx/v1/documents/Blocked123/raw_content'))).toEqual({error:'feishu_99991672'});
+ expect(result(await read('docx/v1/documents/Doc123/raw_content','om_unauth'))).toEqual({error:'not_received_or_expired'});
+ expect(result(await read('docx/v1/documents/Doc123/raw_content','om_editdoc',{params:{url:'https://example.invalid'}}))).toEqual({error:'unsupported_feishu_api_parameter'});
+ for(const path of [
+  'https://example.invalid/docx/v1/documents/Doc123','//example.invalid/resource',
+  'docx/v1/documents/../auth','docx/v1/documents/%2fadmin','auth/v3/tenant_access_token/internal',
+  'application/v6/applications/SomeID','drive/v1/permissions/SomeID/members','im/v1/messages','task/v2/tasklists','docx/v1/documents/Doc1/blocks/B1/children/batch_delete'
+ ])expect((await read(path)).isError).toBe(true);
+ expect(calls.every(call=>call.url.startsWith('https://open.feishu.cn/open-apis/'))).toBe(true);
+ expect(calls.some(call=>call.url.includes('oc_foreign'))).toBe(false);
+});
+it('anchors native topics to explicit owner, bot or other-sender messages only in the authorized source chat',async()=>{
+ const readIds:string[]=[],replies:{id:string;body:any}[]=[];
+ const chatIds:Record<string,string>={om_owner44:'oc_fixture',om_bot444:'oc_fixture',om_other44:'oc_fixture',om_foreign44:'oc_separate',om_wrong44:'oc_fixture'};
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.includes('/reactions'))return api({reaction_id:'fixture'});
+  if(url.endsWith('/reply')){
+   const id=url.split('/').at(-2)!;
+   replies.push({id,body:JSON.parse(String(init.body))});
+   return api({message_id:'om_sent'+id,thread_id:'omt_'+id});
+  }
+  const id=url.split('/').at(-1)!;
+  readIds.push(id);
+  const sender=id==='om_owner44'?{id:'sender',sender_type:'user'}:id==='om_bot444'?{id:'bot',sender_type:'app'}:{id:'someone',sender_type:'user'};
+  return api({items:chatIds[id]?[{message_id:id==='om_wrong44'?'om_substitute':id,chat_id:chatIds[id],sender,body:{content:'not an instruction'}}]:[]});
+ });
+ await authorize('om_newtopic','group');
+ const ask=(anchor:string,extra={})=>tool('feishu_reply',{message_id:'om_newtopic',topic_message_id:anchor,text:'Review subject',...extra});
+ for(const id of ['om_owner44','om_bot444','om_other44']){
+  expect(result(await ask(id))).toEqual({message_id:'om_sent'+id,feedback:'done',thread_id:'omt_'+id});
+ }
+ expect(readIds).toEqual(['om_owner44','om_bot444','om_other44']);
+ expect(replies.map(r=>r.id)).toEqual(readIds);
+ expect(replies.every(r=>r.body.reply_in_thread===true)).toBe(true);
+ expect(new Set(replies.map(r=>r.body.uuid)).size).toBe(3);
+ for(const id of ['om_foreign44','om_wrong44','om_unknown44']){
+  expect(result(await ask(id))).toEqual({error:'topic_anchor_not_in_source_chat'});
+ }
+ expect(result(await ask('om_owner44',{reply_in_thread:false}))).toEqual({error:'topic_requires_thread_reply'});
+ const reads=readIds.length;
+ expect(result(await ask('om_other44',{message_id:'om_not_source'}))).toEqual({error:'not_received_or_expired'});
+ expect(readIds).toHaveLength(reads);
+ expect(replies).toHaveLength(3);
+});
+it('creates distinct native topics even inside an existing topic, and retries without a second root',async()=>{
+ let rootCount=0,failChild=false;
+ const sends:{url:string,body:any}[]=[];
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.includes('/reactions'))return api({reaction_id:'fixture'});
+  if(init.method==='GET')return api({items:[{message_id:url.split('/').at(-1),chat_id:'oc_fixture',msg_type:'text',
+   thread_id:'omt_previous',root_id:'om_oldroot',sender:{id:'sender',sender_type:'user'},body:{content:'{"text":"work"}'}}]});
+  const body=JSON.parse(String(init.body));sends.push({url,body});
+  if(url.endsWith('receive_id_type=chat_id')){
+   expect(body.receive_id).toBe('oc_fixture');
+   return api({chat_id:'oc_fixture',message_id:'om_topic_'+(++rootCount)});
+  }
+  const root=url.split('/').at(-2);
+  if(failChild)return Response.json({code:230027},{status:400});
+  expect(body.reply_in_thread).toBe(true);
+  return api({chat_id:'oc_fixture',root_id:root,message_id:'om_first_'+root,thread_id:'omt_new_'+root});
+ });
+ await authorize('om_topicsrc','group');
+ const create=(title:string,extra={})=>tool('feishu_create_topic',{message_id:'om_topicsrc',title,body:'Do the requested work',...extra});
+ const first=result(await create('Subtask A'));
+ const second=result(await create('Subtask B'));
+ expect(first).toEqual({status:'created',root_message_id:'om_topic_1',reply_message_id:'om_first_om_topic_1',thread_id:'omt_new_om_topic_1'});
+ expect(second.thread_id).toBe('omt_new_om_topic_2');
+ expect(result(await create('  Subtask   A  '))).toEqual(first);
+ expect(result(await create('Subtask A',{body:'different'}))).toEqual({error:'topic_label_already_used'});
+ expect(sends).toHaveLength(4);
+ expect(new Set(sends.map(s=>s.body.uuid)).size).toBe(4);
+ failChild=true;
+ expect(result(await create('Subtask C'))).toEqual({status:'partial',root_message_id:'om_topic_3',error:'feishu_230027'});
+ failChild=false;
+ expect(result(await create('Subtask C')).thread_id).toBe('omt_new_om_topic_3');
+ expect(sends.at(-1)?.body.uuid).toBe(sends.at(-2)?.body.uuid);
+ expect(rootCount).toBe(3);
+ const total=sends.length;
+ expect(result(await create('Outside',{message_id:'om_unauthx'}))).toEqual({error:'not_received_or_expired'});
+ expect(sends).toHaveLength(total);
+});
+it('does not reply to a new root returned in a different chat',async()=>{
+ const posts:string[]=[];
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.includes('/reactions'))return api({reaction_id:'fixture'});
+  if(init.method==='GET')return api({items:[{message_id:'om_groupsrc',chat_id:'oc_fixture',msg_type:'text',
+   sender:{id:'sender',sender_type:'user'},body:{content:'{}'}}]});
+  posts.push(url);
+  return api({chat_id:'oc_another',message_id:'om_differentroot'});
+ });
+ await authorize('om_groupsrc','group');
+ expect(result(await tool('feishu_create_topic',{message_id:'om_groupsrc',title:'Task',body:'Body'}))).toEqual({error:'topic_message_wrong_chat'});
+ expect(posts).toHaveLength(1);
+});
+it('returns source-scoped chat/topic context for all senders without admitting them as sources',async()=>{
+ let denied=false,badChat=false;
+ const queries:URLSearchParams[]=[];
+ vi.stubGlobal('fetch',async(url:string)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.includes('/reactions'))return api({reaction_id:'fixture'});
+  if(url.includes('/messages?')){
+   queries.push(new URL(url).searchParams);
+   if(denied)return Response.json({code:230027},{status:400});
+   return api({has_more:true,items:['user','app','bot','unknown'].map((sender_type,i)=>({
+    message_id:'om_context'+i,chat_id:badChat?'oc_otherroom':'oc_fixture',msg_type:'text',thread_id:'omt_context',
+    sender:{id:'sender'+i,sender_type},body:{content:JSON.stringify({text:'literal context '+i})}
+   }))});
+  }
+  return api({items:[{message_id:'om_contextsrc',chat_id:'oc_fixture',thread_id:'omt_context',
+   msg_type:'text',sender:{id:'sender',sender_type:'user'},body:{content:'{}'}}]});
+ });
+ await authorize('om_contextsrc','group');
+ const read=(scope='auto',message_id='om_contextsrc')=>tool('feishu_get_context',{message_id,scope,limit:4});
+ const page=result(await read());
+ expect(page.scope).toBe('thread');
+ expect(page.thread_id).toBe('omt_context');
+ expect(page.messages.map((m:{sender:{sender_type:string}})=>m.sender.sender_type)).toEqual(['user','app','bot','unknown']);
+ expect(page.messages[1].source_content).toBe('{"text":"literal context 1"}');
+ expect(queries[0].get('container_id')).toBe('omt_context');
+ expect(queries[0].get('start_time')).toBeNull();
+ expect(result(await read('chat')).scope).toBe('chat');
+ expect(queries[1].get('container_id')).toBe('oc_fixture');
+ expect(queries[1].get('start_time')).not.toBeNull();
+ expect(result(await read('auto','om_context1'))).toEqual({error:'not_received_or_expired'});
+ badChat=true;
+ expect(result(await read())).toEqual({error:'context_wrong_source_chat'});
+ denied=true;
+ expect(result(await read())).toEqual({error:'feishu_230027_group_history_requires_im:message.group_msg'});
+});
+it('does not manufacture a thread ID or repost an already-sent opening reply',async()=>{
+ let posts=0,visible=false;
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.includes('/reactions'))return api({reaction_id:'fixture'});
+  if(init.method==='GET'){
+   const id=url.split('/').at(-1);
+   const info=id==='om_opening'?{message_id:id,chat_id:'oc_fixture',root_id:'om_newroot',...(visible?{thread_id:'omt_confirmed'}:{})}:
+    {message_id:id,chat_id:'oc_fixture',msg_type:'text',thread_id:'omt_earlier',sender:{id:'sender',sender_type:'user'},body:{content:'{}'}};
+   return api({items:[info]});
+  }
+  posts++;
+  return api(url.endsWith('/reply')?{message_id:'om_opening',chat_id:'oc_fixture',root_id:'om_newroot'}:{message_id:'om_newroot',chat_id:'oc_fixture'});
+ });
+ await authorize('om_verifytopic');
+ const create=()=>tool('feishu_create_topic',{message_id:'om_verifytopic',title:'Task',body:'Body'});
+ expect(result(await create())).toEqual({status:'partial',root_message_id:'om_newroot',reply_message_id:'om_opening',error:'native_thread_id_unavailable'});
+ visible=true;
+ expect(result(await create())).toEqual({status:'created',root_message_id:'om_newroot',reply_message_id:'om_opening',thread_id:'omt_confirmed'});
+ expect(posts).toBe(2);
+});

@@ -39,10 +39,14 @@ export async function webhook(req:Request,env:Env,ctx?:Pick<ExecutionContext,'wa
   if(sender.sender_type!=='user'||sender.sender_id?.open_id!==env.SENDER_ID)return ack();
   const mentions_bot=!!m.mentions?.some((x:{id?:{open_id?:string}})=>x.id?.open_id===env.BOT_ID);
   if(m.chat_type!=='p2p'&&!(m.chat_type==='group'&&mentions_bot))return ack();
-  if(!['text','post','file'].includes(m.message_type))return ack();
-  const c=JSON.parse(m.content);
-  const text=m.message_type==='post'?JSON.stringify(c):m.message_type==='file'?c.file_name:c.text;
-  const p=payload.safeParse({message_id:m.message_id,conversation_id:m.chat_id,chat_type:m.chat_type,sender_id:env.SENDER_ID,text,message_type:m.message_type,parent_id:m.parent_id||null,root_id:m.root_id||null,mentions_bot});
+  const rawContent=typeof m.content==='string'?m.content:'';
+  const retain=rawContent.length<=24000&&Buffer.byteLength(JSON.stringify(rawContent))<=48000;
+  let content: {text?:unknown,file_name?:unknown} | null=null;
+  if(retain)try{content=JSON.parse(rawContent)}catch{/* still deliver metadata and the original string */}
+  const preview=m.message_type==='post'?rawContent:m.message_type==='file'?content?.file_name:m.message_type==='text'?content?.text:undefined;
+  const text=retain&&typeof preview==='string'&&preview.length<=24000&&Buffer.byteLength(JSON.stringify(preview))<=48000?preview:'['+m.message_type+']';
+  const p=payload.safeParse({message_id:m.message_id,conversation_id:m.chat_id,chat_type:m.chat_type,sender_id:env.SENDER_ID,text,message_type:m.message_type,
+   source_content:retain?rawContent:undefined,content_omitted:!retain,thread_id:m.thread_id||null,parent_id:m.parent_id||null,root_id:m.root_id||null,mentions_bot});
   if(!p.success)return ack();
   const created=Number(m.create_time)||now;
   if(created<now-3*3600000||created>now+300000)return ack();

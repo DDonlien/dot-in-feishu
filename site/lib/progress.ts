@@ -1,11 +1,12 @@
 import {type Env,Failure} from './runtime/config';
-import {encrypt,decrypt} from './runtime/crypto';
+import {encrypt} from './runtime/crypto';
 import {deliveryKey} from './events/dedup';
-import {api,auth} from './feishu';
-export const icons={read:'GLANCE',thinking:'THINKING',codex:'OnIt',writing:'Typing',waiting:'OneSecond',done:'DONE',failed:'ERROR',clear:''};
+import {api,auth,target} from './feishu';
+export const icons={read:'GLANCE',thinking:'THINKING',running:'OnIt',codex:'OnIt',writing:'Typing',waiting:'',done:'DONE',failed:'ERROR'};
 type Stage=keyof typeof icons;
-type Row={id:string,source:string,question:string|null,stage:Stage|'new',reaction:string|null,locked:number};
+type Row={stage:Stage|'new'|'clear',reaction:string|null,locked:number};
 const index=(env:Env,id:string)=>deliveryKey(env,id,'progress');
+const pendingIndex=(env:Env,id:string)=>deliveryKey(env,id,'waiting-reply');
 export async function timing(env:Env,id:string,field:'started'|'sending'|'sent'|'delivered'){
  await env.DB.prepare('UPDATE progress SET '+field+'=COALESCE('+field+',?) WHERE id=?').bind(Date.now(),index(env,id)).run();
 }
@@ -18,29 +19,21 @@ async function lock(env:Env,key:string){
  }
  throw new Failure('progress_busy');
 }
-export async function setProgress(env:Env,id:string,stage:Stage,replyId?:string){
+export async function setProgress(env:Env,id:string,stage:Stage){
  const key=index(env,id);
- const question=replyId&&stage==='waiting'?await encrypt(replyId,env.SUBSCRIPTION_ENCRYPTION_KEY,key+':question'):null;
  const row=await lock(env,key);
  let reaction=row.reaction,current=row.stage,problem=null;
  try{
-  if(current==='done'||current==='clear'||(stage==='clear'&&current!=='waiting')||(stage==='read'&&current!=='new')||current===stage)return {stage:current};
-  if(stage==='thinking'||stage==='codex'||stage==='writing')await timing(env,id,'started');
+  if(current==='done'||current==='clear'||(stage==='read'&&current!=='new')||(current===stage&&(reaction||!icons[stage])))return {stage:current};
+  if(stage==='thinking'||stage==='running'||stage==='codex'||stage==='writing')await timing(env,id,'started');
+  if(reaction&&current!=='new'&&icons[current]===icons[stage]&&icons[stage]){
+   current=stage;
+   return {stage};
+  }
   const token=await auth(env),path='im/v1/messages/'+id+'/reactions';
   if(reaction){
    await api(env,path+'/'+encodeURIComponent(reaction),undefined,token,'DELETE');
    reaction=null;
-  }
-  if(stage==='clear'&&row.question){
-   try{
-    const qid=await decrypt(row.question,env.SUBSCRIPTION_ENCRYPTION_KEY,key+':question');
-    const url='im/v1/messages/'+qid;
-    const msg=(await api(env,url,undefined,token)).data?.items?.[0];
-    if(msg?.message_id===qid&&msg.sender?.sender_type==='app'&&msg.msg_type==='text'){
-     const {text}=JSON.parse(msg.body.content);
-     if(text.startsWith('⭕️ '))await api(env,url,{msg_type:'text',content:JSON.stringify({text:text.slice(3)})},token,'PUT');
-    }else problem='question_unavailable';
-   }catch{problem='question_edit_failed'}
   }
   if(icons[stage]){
    const r=await api(env,path,{reaction_type:{emoji_type:icons[stage]}},token);
@@ -51,24 +44,59 @@ export async function setProgress(env:Env,id:string,stage:Stage,replyId?:string)
   return {stage};
  }catch(e){problem=e instanceof Failure?e.category:'reaction_failed';throw e}
  finally{
-  await env.DB.prepare('UPDATE progress SET locked=0,stage=?,reaction=?,problem=?,question=coalesce(?,question),reply=coalesce(?,reply) WHERE id=? AND locked=?')
-   .bind(current,reaction,problem,question,replyId?index(env,replyId):null,key,row.locked).run();
+  await env.DB.prepare('UPDATE progress SET locked=0,stage=?,reaction=?,problem=? WHERE id=? AND locked=?')
+   .bind(current,reaction,problem,key,row.locked).run();
  }
 }
-export async function track(env:Env,m:{message_id:string,conversation_id:string,chat_type:string,parent_id:string|null,root_id:string|null},now:number,created:number,transport:string){
+export async function markWaiting(env:Env,sourceId:string,replyId:string,token:string){
+ const key=pendingIndex(env,replyId),created=Date.now();
+ const origin=await env.DB.prepare('SELECT scope FROM progress WHERE id=?').bind(index(env,sourceId)).first<{scope:string}>();
+ if(!origin)throw new Failure('progress_missing');
+ const claim=await env.DB.prepare("INSERT OR IGNORE INTO pending_reactions(id,scope,state,created) VALUES(?,?,'marking',?) RETURNING id")
+  .bind(key,origin.scope,created).first();
+ if(!claim){
+  const previous=await env.DB.prepare('SELECT state FROM pending_reactions WHERE id=?').bind(key).first<{state:string}>();
+  if(previous?.state==='pending')return;
+  throw new Failure('waiting_reaction_unavailable');
+ }
+ try{
+  const r=await api(env,'im/v1/messages/'+replyId+'/reactions',{reaction_type:{emoji_type:'OKR'}},token);
+  const reaction=r.data?.reaction_id;
+  if(typeof reaction!=='string'||!reaction)throw new Failure('reaction_missing');
+  await env.DB.prepare("UPDATE pending_reactions SET state='pending',reaction=? WHERE id=?").bind(reaction,key).run();
+ }catch{
+  // Do not blindly retry an uncertain Feishu reaction write.
+  await env.DB.prepare("UPDATE pending_reactions SET state='unavailable' WHERE id=?").bind(key).run();
+  throw new Failure('waiting_reaction_unavailable');
+ }
+}
+const confirmation=/^(?:确认|同意|批准|授权|允许|确认执行|同意执行|批准执行|确认继续|同意继续|可以执行|可以继续|i confirm|i approve|approved)[。！.!]?$/iu;
+async function clearConfirmed(env:Env,scope:string,m:{parent_id:string|null,root_id:string|null,text?:string,message_type?:string}){
+ // A channel/DM location alone or a bare “OK” is not explicit confirmation.
+ // The exact bot reply must be addressed, by direct reply or by the reply's own thread.
+ const replyId=m.parent_id??m.root_id;
+ if(m.message_type!=='text'||!target.shape.message_id.safeParse(replyId).success||
+  !confirmation.test((m.text??'').replace(/^@_user_\d+\s+/,'').trim()))return;
+ const key=pendingIndex(env,replyId!);
+ const row=await env.DB.prepare("UPDATE pending_reactions SET state='clearing' WHERE id=? AND scope=? AND state='pending' AND reaction IS NOT NULL RETURNING reaction")
+  .bind(key,scope).first<{reaction:string}>();
+ if(!row)return;
+ try{
+  const token=await auth(env);
+  await api(env,'im/v1/messages/'+replyId+'/reactions/'+encodeURIComponent(row.reaction),undefined,token,'DELETE');
+  await env.DB.prepare("UPDATE pending_reactions SET state='cleared',reaction=NULL WHERE id=?").bind(key).run();
+ }catch{
+  // Keep the originally returned bot reaction ID; a later explicit confirmation may retry.
+  await env.DB.prepare("UPDATE pending_reactions SET state='pending' WHERE id=?").bind(key).run();
+ }
+}
+export async function track(env:Env,m:{message_id:string,conversation_id:string,chat_type?:string,parent_id:string|null,root_id:string|null,text?:string,message_type?:string},now:number,created:number,transport:string){
  const key=index(env,m.message_id),scope=deliveryKey(env,m.conversation_id,'chat');
  const source=await encrypt(m.message_id,env.SUBSCRIPTION_ENCRYPTION_KEY,key);
- const fresh=await env.DB.prepare("INSERT OR IGNORE INTO progress(id,scope,source,stage,received,created,transport) VALUES(?,?,?,'new',?,?,?) RETURNING id")
-  .bind(key,scope,source,now,created,transport).first();
+ const fresh=await env.DB.prepare("INSERT OR IGNORE INTO progress(id,scope,source,stage,received,created,transport,chat_kind) VALUES(?,?,?,'new',?,?,?,?) RETURNING id")
+  .bind(key,scope,source,now,created,transport,m.chat_type??null).first();
  if(!fresh)return;
- const mark=setProgress(env,m.message_id,'read').catch(()=>null);
- const parent=m.parent_id?index(env,m.parent_id):'',root=m.root_id?index(env,m.root_id):'';
- const prev=await env.DB.prepare("SELECT id,source FROM progress WHERE scope=? AND stage='waiting' AND created<? AND (reply=? OR id=? OR id=? OR ?=1) ORDER BY (reply=?) DESC,created DESC LIMIT 1")
-  .bind(scope,created,parent,parent,root,m.chat_type==='p2p'&&!parent&&!root?1:0,parent).first<Row>();
- if(prev){
-  const id=await decrypt(prev.source,env.SUBSCRIPTION_ENCRYPTION_KEY,prev.id);
-  await setProgress(env,id,'clear').catch(()=>null);
- }
- await mark;
+ await Promise.all([setProgress(env,m.message_id,'read').catch(()=>null),clearConfirmed(env,scope,m).catch(()=>null)]);
  await env.DB.prepare('DELETE FROM progress WHERE received<?').bind(now-7*86400000).run();
+ await env.DB.prepare('DELETE FROM pending_reactions WHERE created<?').bind(now-7*86400000).run();
 }

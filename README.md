@@ -26,3 +26,6 @@
 - bridge/ 是同一份 Node.js 接收程序。relay/ 是 Vercel 项目。site/ 是 Sites 源码及七份 D1 迁移。tools/ 提供离线检查及配置生成工具。
 - 需要能使用个人 Dot、Sites MCP 插件和原生事件订阅的账号，能创建 Vercel 项目，以及常开的联网设备。缺少这些能力，只有普通聊天或模型 API Key 无法替代个人 Dot。无需共享原作者的账号、域名或 Token。
 - 本包不分发已注册的飞书应用、账号登录状态、密钥、订阅地址或他人的会话。仅分发未配置的原始 ZIP。部署后的工作目录不得转发。
+
+
+[Bridge upgrade notes: message types, native topics, status, and content tools](UPGRADE.md)

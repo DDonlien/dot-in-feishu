@@ -19,8 +19,19 @@ export const eventDedup = sqliteTable('event_dedup', {
 
 export const progress = sqliteTable('progress', {
   id:text('id').primaryKey(), scope:text('scope').notNull(), source:text('source').notNull(),
-  stage:text('stage').notNull(), reaction:text('reaction'), reply:text('reply'), question:text('question'),
+  stage:text('stage').notNull(), chatKind:text('chat_kind'), reaction:text('reaction'), reply:text('reply'), question:text('question'),
   created:integer('created').notNull(), received:integer('received').notNull(), transport:text('transport').notNull(),
   delivered:integer('delivered'), started:integer('started'), sending:integer('sending'), sent:integer('sent'),
   locked:integer('locked').notNull().default(0), problem:text('problem')
 },t=>[index('feedback_scope').on(t.scope,t.stage),index('progress_age').on(t.received)]);
+
+export const pendingReactions = sqliteTable('pending_reactions', {
+  id:text('id').primaryKey(), scope:text('scope').notNull(), state:text('state').notNull(),
+  reaction:text('reaction'), created:integer('created').notNull()
+},t=>[index('pending_reactions_age').on(t.created)]);
+
+export const topicJobs = sqliteTable('topic_jobs', {
+  id:text('id').primaryKey(), intent:text('intent').notNull(), result:text('result'),
+  created:integer('created').notNull(), rootAt:integer('root_at'), replyAt:integer('reply_at'),
+  locked:integer('locked').notNull().default(0)
+},t=>[index('topic_jobs_age').on(t.created)]);

@@ -1,19 +1,24 @@
 const fs=require('node:fs'),crypto=require('node:crypto');
-const {appId,sender,bot,endpoint}=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'config.json'),'utf8'));
-if(!/^https:\/\/[a-z0-9.-]+\/api\/event$/.test(endpoint)||!/^cli_[a-z0-9]+$/.test(appId)||![sender,bot].every(x=>/^ou_[a-z0-9]+$/.test(x))||sender===bot)throw Error('missing configuration');
-function parse(input){
+function parse(input,{appId,sender,bot}){
  const m=input.message,who=input.sender;
  if(!m||input.app_id!==appId||who?.sender_type!=='user'||who?.sender_id?.open_id!==sender)return;
  const mentions_bot=!!m.mentions?.some(x=>x.id?.open_id===bot);
  if(m.chat_type!=='p2p'&&!(m.chat_type==='group'&&mentions_bot))return;
- if(!['text','post','file'].includes(m.message_type))return;
- const content=JSON.parse(m.content);
- const text=m.message_type==='post'?JSON.stringify(content):m.message_type==='file'?content.file_name:content.text;
- if(typeof text!=='string'||text.length>24000)return;
- return {message_id:m.message_id,conversation_id:m.chat_id,chat_type:m.chat_type,sender_id:sender,text,message_type:m.message_type,parent_id:m.parent_id||null,root_id:m.root_id||null,mentions_bot};
+ if(typeof m.message_type!=='string'||!m.message_type||m.message_type.length>64)return;
+ const raw=typeof m.content==='string'?m.content:'';
+ const retain=raw.length<=24000&&Buffer.byteLength(JSON.stringify(raw))<=48000;
+ let content=null;
+ if(retain)try{content=JSON.parse(raw)}catch{/* still deliver metadata and the original string */}
+ const preview=m.message_type==='post'?raw:m.message_type==='file'?content?.file_name:m.message_type==='text'?content?.text:undefined;
+ const text=retain&&typeof preview==='string'&&preview.length<=24000&&Buffer.byteLength(JSON.stringify(preview))<=48000?preview:'['+m.message_type+']';
+ return {message_id:m.message_id,conversation_id:m.chat_id,chat_type:m.chat_type,sender_id:sender,text,message_type:m.message_type,
+  source_content:retain?raw:undefined,content_omitted:!retain,thread_id:m.thread_id||null,parent_id:m.parent_id||null,root_id:m.root_id||null,mentions_bot};
 }
 function status(state){console.log(new Date().toISOString(),state)}
 async function main(){
+ const cfg=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'config.json'),'utf8'));
+ const {appId,sender,bot,endpoint}=cfg;
+ if(!/^https:\/\/[a-z0-9.-]+\/api\/event$/.test(endpoint)||!/^cli_[a-z0-9]+$/.test(appId)||![sender,bot].every(x=>/^ou_[a-z0-9]+$/.test(x))||sender===bot)throw Error('missing configuration');
  const appSecret=fs.readFileSync(process.env.CREDENTIALS_DIRECTORY?require('node:path').join(process.env.CREDENTIALS_DIRECTORY,'feishu') : 0,'utf8').trim();
  if(!appSecret)throw Error('missing credential');
  async function post(body){
@@ -34,7 +39,7 @@ async function main(){
  const logger={trace(){},info(){},warn(){},error(){},debug(){},fatal(){}};
  const events=new sdk.EventDispatcher({logger}).register({'im.message.receive_v1':async e=>{
    try{
-    const data=parse(e);
+    const data=parse(e,cfg);
     if(!data)return;
     const body=data;
     for (const delay of [0,2500,10000]){
