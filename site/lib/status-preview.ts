@@ -1,3 +1,4 @@
+import {icons} from './progress';
 import {api,target} from './feishu';
 import {scopedSource} from './resources';
 import {deliveryKey} from './events/dedup';
@@ -7,8 +8,8 @@ import {Failure,type Env} from './runtime/config';
 export const previewStages=['read','running','waiting','done','failed'] as const;
 type Stage=typeof previewStages[number];
 const styles:Record<Stage,readonly [string,string]>={
- read:['已读','GLANCE'],running:['在做了','OnIt'],
- waiting:['待检查','OKR'],done:['已完成','DONE'],failed:['错误','ERROR']
+ read:['已读',icons.read],running:['在做了',icons.running],
+ waiting:['待检查','OKR'],done:['已完成',icons.done],failed:['错误',icons.failed]
 };
 type Result={status:'sent'|'reaction_unconfirmed'|'send_unconfirmed'|'destination_unverified';stage:Stage;message_id?:string;thread_id:string};
 

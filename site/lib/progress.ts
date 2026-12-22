@@ -2,7 +2,7 @@ import {type Env,Failure} from './runtime/config';
 import {encrypt} from './runtime/crypto';
 import {deliveryKey} from './events/dedup';
 import {api,auth,target} from './feishu';
-export const icons={read:'GLANCE',thinking:'OnIt',running:'OnIt',codex:'OnIt',writing:'OnIt',waiting:'',done:'DONE',failed:'ERROR'};
+export const icons={read:'CheckMark',thinking:'OnIt',running:'OnIt',codex:'OnIt',writing:'OnIt',waiting:'',done:'DONE',failed:'CrossMark'};
 type Stage=keyof typeof icons;
 type Row={stage:Stage|'new'|'clear',reaction:string|null,locked:number};
 const index=(env:Env,id:string)=>deliveryKey(env,id,'progress');
