@@ -385,3 +385,62 @@ it('does not manufacture a thread ID or repost an already-sent opening reply',as
  expect(result(await create())).toEqual({status:'created',root_message_id:'om_newroot',reply_message_id:'om_opening',thread_id:'omt_confirmed'});
  expect(posts).toBe(2);
 });
+
+it('sends seven status samples into the verified source thread and marks only new bot replies',async()=>{
+ const calls:{path:string,body:any}[]=[];
+ let sent=0;
+ const id='om_preview_source';
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  const path=url.split('open-apis/')[1];
+  const body=init.body?JSON.parse(String(init.body)):null;
+  calls.push({path,body});
+  if(path.endsWith('/reply')){
+   expect(body.reply_in_thread).toBe(true);
+   return api({message_id:'om_sample'+sent++,thread_id:'omt_fixture',chat_id:'oc_fixture'});
+  }
+  if(path.endsWith('/reactions'))return api({reaction_id:'native'});
+  return api({items:[{message_id:id,thread_id:'omt_fixture',chat_id:'oc_fixture',msg_type:'text',body:{content:'{}'},sender:{id:'sender',sender_type:'user'}}]});
+ });
+ await authorize(id,'group');
+ const entries=[['read','GLANCE'],['thinking','THINKING'],['running','OnIt'],['writing','Typing'],['waiting','OKR'],['done','DONE'],['failed','ERROR']];
+ for(const [i,[stage,emoji]] of entries.entries()){
+  const p={message_id:id,stage};
+  const first=await tool('feishu_status_preview',p);
+  expect(result(first)).toEqual({status:'sent',message_id:'om_sample'+i,thread_id:'omt_fixture',stage});
+  expect(result(await tool('feishu_status_preview',p))).toEqual(result(first));
+  expect(calls.filter(c=>c.path.endsWith('om_sample'+i+'/reactions')).map(c=>c.body.reaction_type.emoji_type)).toEqual([emoji]);
+ }
+ expect(calls.filter(c=>c.path.endsWith('/reply'))).toHaveLength(7);
+ expect(new Set(calls.filter(c=>c.path.endsWith('/reply')).map(c=>c.body.uuid)).size).toBe(7);
+ expect(db.prepare('SELECT COUNT(*) n FROM pending_reactions').get()).toEqual({n:0});
+ expect(calls.filter(c=>c.path.endsWith(id+'/reactions')).map(c=>c.body.reaction_type.emoji_type)).toEqual(['GLANCE']);
+ expect((await tool('feishu_status_preview',{message_id:id,stage:'custom'})).isError).toBe(true);
+});
+it('does not react to an off-thread reply or repeat uncertain sends/reactions',async()=>{
+ const id='om_preview_errors';
+ let writes=0,reacts=0,fail='send',thread:string|undefined='omt_fixture';
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.endsWith('/reply')){
+   writes++;
+   if(fail==='send')throw new Error('unknown send outcome');
+   return api({message_id:'om_error_sample'+writes,chat_id:'oc_fixture',thread_id:fail==='thread'?'omt_different':thread});
+  }
+  if(url.endsWith('/reactions')){
+   if(url.includes('om_error_sample')){reacts++;throw new Error('unknown reaction outcome')}
+   return api({reaction_id:'source'});
+  }
+  return api({items:[{message_id:id,chat_id:'oc_fixture',thread_id:thread,msg_type:'text',body:{content:'{}'},sender:{id:'sender',sender_type:'user'}}]});
+ });
+ await authorize(id);
+ for(const [stage,mode,want] of [['read','send','send_unconfirmed'],['thinking','thread','destination_unverified'],['running','reaction','reaction_unconfirmed']]){
+  fail=mode;
+  const p={message_id:id,stage};
+  expect(result(await tool('feishu_status_preview',p)).status).toBe(want);
+  expect(result(await tool('feishu_status_preview',p)).status).toBe(want);
+ }
+ thread=undefined;
+ expect(result(await tool('feishu_status_preview',{message_id:id,stage:'done'})).error).toBe('status_preview_requires_verified_source_thread');
+ expect(writes).toBe(3);expect(reacts).toBe(1);
+});
