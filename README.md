@@ -23,9 +23,9 @@
 飞书服务器 → 长连接接收端（NAS 或 PC）→ Vercel（仅转发密文）→ Sites（验密、过滤、去重、交给 Dot）→ 个人 Dot。Dot 通过站点工具调用飞书 API 回到原消息。飞书后台不填 Vercel 回调 URL。无需在家里开放公网端口。
 
 - [安装与排障](DEPLOY.md) · [飞书应用与权限](feishu/README.md) · [给 IT 的说明](feishu/IT.md) · [给 Dot 的订阅指令](dot/SETUP.md)
-- bridge/ 是同一份 Node.js 接收程序。relay/ 是 Vercel 项目。site/ 是 Sites 源码及七份 D1 迁移。tools/ 提供离线检查及配置生成工具。
+- bridge/ 是同一份 Node.js 接收程序。relay/ 是 Vercel 项目。site/ 是 Sites 源码及 0000–0009 的 D1 迁移。tools/ 提供离线检查及配置生成工具。
 - 需要能使用个人 Dot、Sites MCP 插件和原生事件订阅的账号，能创建 Vercel 项目，以及常开的联网设备。缺少这些能力，只有普通聊天或模型 API Key 无法替代个人 Dot。无需共享原作者的账号、域名或 Token。
 - 本包不分发已注册的飞书应用、账号登录状态、密钥、订阅地址或他人的会话。仅分发未配置的原始 ZIP。部署后的工作目录不得转发。
 
 
-[Bridge upgrade notes: message types, native topics, status, and content tools](UPGRADE.md)
+[升级说明：消息类型、话题、状态和只读内容工具](UPGRADE.md)

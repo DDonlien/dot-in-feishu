@@ -20,7 +20,7 @@ tools/check.mjs 用假数据在临时目录验证配对、消息过滤、加密�
 ## 2　建立本人的独立项目
 
 1. 先创建飞书独立应用，见 feishu/README.md。拿到自己的 App ID，开启机器人。长连接配置等到第 3 步。避免把密钥复制进聊天、仓库、命令参数、日志或共享目录。
-2. 用本人的 Sites 插件和当前 sites 技能注册**全新**站点，初始私有。用其官方源码工作流打开，保留新项目绑定、Git 元数据和工具生成的工作区信息。把 site/ 作为源码导入，排除 .git、.openai、node_modules、dist、.wrangler、*.tsbuildinfo、.next、next-env.d.ts 和任何本机环境文件。把 site/.openai/hosting.json 的 d1=DB、r2=null、capabilities=["mcp"] 合并进新配置，保留新项目真实 project_id。不要直接以未绑定模板上传。确认使用新建空库，按顺序应用 drizzle/0000 至 0006，不能对已有业务库执行。按插件工作流构建、同步、保存、发布私有版本，核对 DB 中 subscriptions、event_dedup、progress。记录平台分配的 HTTPS 根地址。
+2. 用本人的 Sites 插件和当前 sites 技能注册**全新**站点，初始私有。用其官方源码工作流打开，保留新项目绑定、Git 元数据和工具生成的工作区信息。把 site/ 作为源码导入，排除 .git、.openai、node_modules、dist、.wrangler、*.tsbuildinfo、.next、next-env.d.ts 和任何本机环境文件。把 site/.openai/hosting.json 的 d1=DB、r2=null、capabilities=["mcp"] 合并进新配置，保留新项目真实 project_id。不要直接以未绑定模板上传。确认使用新建空库，按顺序应用 drizzle/0000 至 0009，不能对其他业务库执行。已有 FeishuDot 站点仅应用尚未执行的增量迁移，详见 [升级说明](UPGRADE.md)。按插件工作流构建、同步、保存、发布私有版本，核对 DB 中 subscriptions、event_dedup、progress、pending_reactions、topic_jobs。记录平台分配的 HTTPS 根地址。
 3. 站点身份必须是该站点登录后取得的 userId。优先从可信 Sites 所有者信息取得；不确定时，在仅本人可访问的私有站点，用 /setup 已有 requireChatGPTUser 的返回值临时只向本人显示自己的 userId，核对后恢复原文件重新部署。不要拿邮箱、项目 ID、飞书 ID 或 Dot 会话 ID 代替。
 4. 用 Vercel 插件在自己的团队新建项目，框架选 Other，仅部署 relay/ 的 api/event.js 与 package.json。Production 环境变量 FEISHUDOT_SITE 填站点标准根地址，例如 https://example.user.chatgpt.site，不带尾斜线、路径或查询参数。先设变量再部署，修改后重新部署。项目不需要任何飞书或 Sites 密钥。经本人同意让生产入口无需登录即可接收 POST。优先用生产别名，不用短期预览链接；仅在默认域名不可达且本人授权时绑定独立子域名，按 Vercel 实时建议配置 DNS，核对无冲突、证书和 HTTPS。运行地址为 https://YOUR-RELAY/api/event。飞书不直接调用该地址。
 5. 入口仅转发到配置好的站点。公共访问、组织数据政策或账号能力不允许时停在对应步骤，勿关闭整个团队的保护。若双方网络允许，仍以这里的统一中继为默认，避免多种不可复用的设备方案。
