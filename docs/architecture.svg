@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="684" viewBox="0 0 1280 684" role="img" aria-labelledby="title desc">
-  <title id="title">FeishuDot 双向架构</title>
-  <desc id="desc">飞书消息经长连接及中继进入桥接器，站点验证、过滤和去重，再经云端原生事件订阅和已保存任务规则唤醒同一个 Dot。Dot 反向用 ChatGPT 识别的 MCP 工具接口让桥接器经飞书官方 API 回复。按需使用 Mac 或 Windows 上的 Codex 或飞书 CLI，不是云端回复的前提。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="820" viewBox="0 0 1280 820" role="img" aria-labelledby="title desc">
+  <title id="title">FeishuDot 四域架构</title>
+  <desc id="desc">四个运行域：飞书、ChatGPT Sites、ChatGPT Cloud、本地设备。Sites 上的 Webhook 接收并验证消息；Cloud 的原生事件订阅及规则唤醒同一个 Dot。已安装的 MCP 插件在 Cloud 提供调用，桥接 API 在 Sites，通过飞书原生 API 回复。本地设备可按需执行任务；启用长连接时，接收端可单独常驻。</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#102340"/><stop offset="1" stop-color="#0b1324"/></linearGradient>
     <linearGradient id="bridge" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#21395b"/><stop offset="1" stop-color="#15263e"/></linearGradient>
@@ -21,10 +21,10 @@
       .wire { stroke-width: 3; fill: none; stroke-linecap: round; }
     </style>
   </defs>
-  <rect width="1280" height="684" rx="26" fill="url(#bg)"/>
-  <rect x="1" y="1" width="1278" height="682" rx="25" fill="url(#grid)" stroke="#30486b" stroke-width="2"/>
-  <text x="48" y="71" class="title">FeishuDot 双向架构</text>
-  <text x="49" y="105" class="caption">飞书收发消息，桥接器转递，同一个 Dot 理解并执行任务。</text>
+  <rect width="1280" height="820" rx="26" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1278" height="818" rx="25" fill="url(#grid)" stroke="#30486b" stroke-width="2"/>
+  <text x="48" y="71" class="title">FeishuDot 四域架构</text>
+  <text x="49" y="105" class="caption">飞书负责消息，Sites 托管桥接，Cloud 运行 Dot，本地设备按需参与。</text>
 
   <g transform="translate(942 62)">
     <path d="M0 0h34" class="wire" stroke="#65dfde" marker-end="url(#arr-in)"/>
@@ -39,10 +39,10 @@
     <rect x="946" y="146" width="288" height="358" rx="18" fill="#15263d" stroke="#395779" stroke-width="2"/>
     <text x="68" y="180" class="eyebrow">01 · FEISHU</text>
     <text x="68" y="216" class="h">飞书</text>
-    <text x="458" y="180" class="eyebrow">02 · BRIDGE</text>
-    <text x="458" y="216" class="h">桥接器</text>
-    <text x="970" y="180" class="eyebrow">03 · CHATGPT</text>
-    <text x="970" y="216" class="h">同一个 Dot</text>
+    <text x="458" y="180" class="eyebrow">02 · HOSTED BRIDGE</text>
+    <text x="458" y="216" class="h">ChatGPT Sites</text>
+    <text x="970" y="180" class="eyebrow">03 · ASSISTANT RUNTIME</text>
+    <text x="970" y="216" class="h">ChatGPT Cloud</text>
   </g>
 
   <g>
@@ -55,10 +55,10 @@
     <path d="M850 284h87" class="wire" stroke="#65dfde" marker-end="url(#arr-in)"/>
     <text x="80" y="273" class="label in">用户发来消息</text>
     <text x="80" y="303" class="detail">私聊或群内明确 @ 机器人</text>
-    <text x="470" y="273" class="label in">事件桥接 → Sites Webhook</text>
-    <text x="470" y="303" class="detail">长连接 · 密文中继 · 验身与去重</text>
-    <text x="980" y="273" class="label in">云端原生事件订阅</text>
-    <text x="980" y="303" class="detail">按保存的任务规则唤醒 Dot</text>
+    <text x="470" y="273" class="label in">桥接服务 · Webhook 入口</text>
+    <text x="470" y="303" class="detail">接收事件 · 验身 · 过滤 · 去重</text>
+    <text x="980" y="273" class="label in">云端事件订阅 → Dot</text>
+    <text x="980" y="303" class="detail">按保存的任务规则唤醒</text>
     <text x="383" y="269" text-anchor="middle" class="detail in" style="font-size:15px">飞书事件</text>
     <text x="895" y="269" text-anchor="middle" class="detail in" style="font-size:15px">原生事件</text>
   </g>
@@ -73,22 +73,33 @@
     <path d="M942 407h-87" class="wire" stroke="#c4ed91" marker-end="url(#arr-out)"/>
     <text x="80" y="396" class="label out">回到原会话</text>
     <text x="80" y="426" class="detail">原消息回复 · 话题 · 进度</text>
-    <text x="470" y="396" class="label out">Sites API → 飞书官方 API</text>
-    <text x="470" y="426" class="detail">核对来源和权限，再按规则执行</text>
-    <text x="980" y="396" class="label out">Dot 调用 MCP 工具</text>
-    <text x="980" y="426" class="detail">选择回复、开话题或读资料</text>
+    <text x="470" y="396" class="label out">桥接服务 · MCP API</text>
+    <text x="470" y="426" class="detail">核对权限，再调用飞书官方 API</text>
+    <text x="980" y="396" class="label out">已安装的 MCP 插件</text>
+    <text x="980" y="426" class="detail">Dot 通过插件调用工具</text>
     <text x="383" y="392" text-anchor="middle" class="detail out" style="font-size:15px">API 回复</text>
     <text x="895" y="392" text-anchor="middle" class="detail out" style="font-size:15px">MCP 调用</text>
   </g>
-  <text x="640" y="482" text-anchor="middle" class="detail">MCP 是桥接器的工具接口，不另设服务器。</text>
+  <text x="640" y="482" text-anchor="middle" class="detail">插件接口指向 Sites，不另设服务器。</text>
 
   <g>
-    <path d="M1090 504v50" class="wire" stroke="#ac9bea" stroke-dasharray="4 7"/>
-    <circle cx="1090" cy="504" r="4" fill="#bfb0f1"/>
-    <rect x="434" y="554" width="800" height="88" rx="15" fill="#242549" stroke="#8172bd" stroke-dasharray="5 5"/>
-    <rect x="453" y="575" width="65" height="29" rx="8" fill="#3d366e"/>
-    <text x="485" y="595" class="detail opt" text-anchor="middle" style="font-size:15px;font-weight:700">可选</text>
-    <text x="535" y="593" class="label opt">Mac / Windows 上的 Codex 或 lark CLI</text>
-    <text x="535" y="621" class="detail">Dot 按需分派本地执行；云端聊天、接收和回复不依赖执行器。</text>
+    <path d="M638 504v25H338v25" class="wire" stroke="#8aaacb" stroke-dasharray="4 7"/>
+    <circle cx="638" cy="504" r="4" fill="#8aaacb"/>
+    <path d="M1090 504v50" class="wire" stroke="#b9a6ef" stroke-dasharray="4 7"/>
+    <circle cx="1090" cy="504" r="4" fill="#b9a6ef"/>
+
+    <rect x="46" y="554" width="1188" height="200" rx="18" fill="#20243e" stroke="#8172bd" stroke-width="2"/>
+    <text x="68" y="589" class="eyebrow opt">04 · LOCAL DEVICES</text>
+    <text x="68" y="623" class="h">本地设备</text>
+    <text x="1211" y="618" text-anchor="end" class="detail opt">个人电脑关机，云端接收与回复仍可运行¹</text>
+
+    <rect x="64" y="642" width="554" height="90" rx="12" fill="#25344a" stroke="#6787a9"/>
+    <text x="82" y="678" class="label">长连接接收端 · 可用常驻 NAS / 主机</text>
+    <text x="82" y="707" class="detail">选用长连接时，常驻接收端将密文交给 Sites。</text>
+
+    <rect x="634" y="642" width="582" height="90" rx="12" fill="#2b2b50" stroke="#8172bd"/>
+    <text x="652" y="678" class="label opt">Mac / Windows 上的 Codex 或 lark CLI</text>
+    <text x="652" y="707" class="detail">按需执行，云端聊天不依赖这台电脑。</text>
   </g>
+  <text x="47" y="793" class="caption" style="font-size:16px">¹ 使用托管 Webhook，或另有仍在线的长连接接收端时。</text>
 </svg>
