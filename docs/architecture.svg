@@ -1,0 +1,94 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="684" viewBox="0 0 1280 684" role="img" aria-labelledby="title desc">
+  <title id="title">FeishuDot 双向架构</title>
+  <desc id="desc">飞书消息经长连接及中继进入桥接器，站点验证、过滤和去重，再经云端原生事件订阅和已保存任务规则唤醒同一个 Dot。Dot 反向用 ChatGPT 识别的 MCP 工具接口让桥接器经飞书官方 API 回复。按需使用 Mac 或 Windows 上的 Codex 或飞书 CLI，不是云端回复的前提。</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#102340"/><stop offset="1" stop-color="#0b1324"/></linearGradient>
+    <linearGradient id="bridge" x1="0" y1="0" x2="1" y2="1" gradientUnits="objectBoundingBox"><stop stop-color="#21395b"/><stop offset="1" stop-color="#15263e"/></linearGradient>
+    <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#a9c8ff" opacity=".11"/></pattern>
+    <marker id="arr-in" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="m2 1 9 5-9 5z" fill="#65dfde"/></marker>
+    <marker id="arr-out" viewBox="0 0 12 12" refX="9" refY="6" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="m2 1 9 5-9 5z" fill="#c4ed91"/></marker>
+    <style>
+      text { font-family: system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+      .title { fill: #f6f8ff; font-size: 40px; font-weight: 730; }
+      .caption { fill: #b4c7e4; font-size: 19px; }
+      .eyebrow { fill: #a6bfdf; font-size: 14px; letter-spacing: 2px; font-weight: 700; }
+      .h { fill: #f6f8ff; font-size: 27px; font-weight: 700; }
+      .label { fill: #f6f8ff; font-size: 21px; font-weight: 650; }
+      .detail { fill: #b9cbe5; font-size: 18px; }
+      .in { fill: #91f2ee; }
+      .out { fill: #d3f5a7; }
+      .opt { fill: #ddd5fe; }
+      .wire { stroke-width: 3; fill: none; stroke-linecap: round; }
+    </style>
+  </defs>
+  <rect width="1280" height="684" rx="26" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1278" height="682" rx="25" fill="url(#grid)" stroke="#30486b" stroke-width="2"/>
+  <text x="48" y="71" class="title">FeishuDot 双向架构</text>
+  <text x="49" y="105" class="caption">飞书收发消息，桥接器转递，同一个 Dot 理解并执行任务。</text>
+
+  <g transform="translate(942 62)">
+    <path d="M0 0h34" class="wire" stroke="#65dfde" marker-end="url(#arr-in)"/>
+    <text x="52" y="6" class="caption in">消息进入</text>
+    <path d="M34 35H0" class="wire" stroke="#c4ed91" marker-end="url(#arr-out)"/>
+    <text x="52" y="41" class="caption out">动作返回</text>
+  </g>
+
+  <g>
+    <rect x="46" y="146" width="288" height="358" rx="18" fill="#15263d" stroke="#395779" stroke-width="2"/>
+    <rect x="434" y="146" width="412" height="358" rx="18" fill="url(#bridge)" stroke="#6489ba" stroke-width="2"/>
+    <rect x="946" y="146" width="288" height="358" rx="18" fill="#15263d" stroke="#395779" stroke-width="2"/>
+    <text x="68" y="180" class="eyebrow">01 · FEISHU</text>
+    <text x="68" y="216" class="h">飞书</text>
+    <text x="458" y="180" class="eyebrow">02 · BRIDGE</text>
+    <text x="458" y="216" class="h">桥接器</text>
+    <text x="970" y="180" class="eyebrow">03 · CHATGPT</text>
+    <text x="970" y="216" class="h">同一个 Dot</text>
+  </g>
+
+  <g>
+    <rect x="64" y="238" width="252" height="92" rx="12" fill="#162f47" stroke="#3d7d8a"/>
+    <rect x="452" y="238" width="376" height="92" rx="12" fill="#17364c" stroke="#43899a"/>
+    <rect x="964" y="238" width="252" height="92" rx="12" fill="#162f47" stroke="#3d7d8a"/>
+    <circle cx="334" cy="284" r="4" fill="#65dfde"/>
+    <circle cx="846" cy="284" r="4" fill="#65dfde"/>
+    <path d="M338 284h87" class="wire" stroke="#65dfde" marker-end="url(#arr-in)"/>
+    <path d="M850 284h87" class="wire" stroke="#65dfde" marker-end="url(#arr-in)"/>
+    <text x="80" y="273" class="label in">用户发来消息</text>
+    <text x="80" y="303" class="detail">私聊或群内明确 @ 机器人</text>
+    <text x="470" y="273" class="label in">事件桥接 → Sites Webhook</text>
+    <text x="470" y="303" class="detail">长连接 · 密文中继 · 验身与去重</text>
+    <text x="980" y="273" class="label in">云端原生事件订阅</text>
+    <text x="980" y="303" class="detail">按保存的任务规则唤醒 Dot</text>
+    <text x="383" y="269" text-anchor="middle" class="detail in" style="font-size:15px">飞书事件</text>
+    <text x="895" y="269" text-anchor="middle" class="detail in" style="font-size:15px">原生事件</text>
+  </g>
+
+  <g>
+    <rect x="64" y="360" width="252" height="94" rx="12" fill="#233746" stroke="#698956"/>
+    <rect x="452" y="360" width="376" height="94" rx="12" fill="#263b47" stroke="#769558"/>
+    <rect x="964" y="360" width="252" height="94" rx="12" fill="#233746" stroke="#698956"/>
+    <circle cx="434" cy="407" r="4" fill="#c4ed91"/>
+    <circle cx="946" cy="407" r="4" fill="#c4ed91"/>
+    <path d="M430 407h-87" class="wire" stroke="#c4ed91" marker-end="url(#arr-out)"/>
+    <path d="M942 407h-87" class="wire" stroke="#c4ed91" marker-end="url(#arr-out)"/>
+    <text x="80" y="396" class="label out">回到原会话</text>
+    <text x="80" y="426" class="detail">原消息回复 · 话题 · 进度</text>
+    <text x="470" y="396" class="label out">Sites API → 飞书官方 API</text>
+    <text x="470" y="426" class="detail">核对来源和权限，再按规则执行</text>
+    <text x="980" y="396" class="label out">Dot 调用 MCP 工具</text>
+    <text x="980" y="426" class="detail">选择回复、开话题或读资料</text>
+    <text x="383" y="392" text-anchor="middle" class="detail out" style="font-size:15px">API 回复</text>
+    <text x="895" y="392" text-anchor="middle" class="detail out" style="font-size:15px">MCP 调用</text>
+  </g>
+  <text x="640" y="482" text-anchor="middle" class="detail">MCP 是桥接器的工具接口，不另设服务器。</text>
+
+  <g>
+    <path d="M1090 504v50" class="wire" stroke="#ac9bea" stroke-dasharray="4 7"/>
+    <circle cx="1090" cy="504" r="4" fill="#bfb0f1"/>
+    <rect x="434" y="554" width="800" height="88" rx="15" fill="#242549" stroke="#8172bd" stroke-dasharray="5 5"/>
+    <rect x="453" y="575" width="65" height="29" rx="8" fill="#3d366e"/>
+    <text x="485" y="595" class="detail opt" text-anchor="middle" style="font-size:15px;font-weight:700">可选</text>
+    <text x="535" y="593" class="label opt">Mac / Windows 上的 Codex 或 lark CLI</text>
+    <text x="535" y="621" class="detail">Dot 按需分派本地执行；云端聊天、接收和回复不依赖执行器。</text>
+  </g>
+</svg>
