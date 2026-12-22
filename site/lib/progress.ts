@@ -2,7 +2,7 @@ import {type Env,Failure} from './runtime/config';
 import {encrypt} from './runtime/crypto';
 import {deliveryKey} from './events/dedup';
 import {api,auth,target} from './feishu';
-export const icons={read:'GLANCE',thinking:'THINKING',running:'OnIt',codex:'OnIt',writing:'Typing',waiting:'',done:'DONE',failed:'ERROR'};
+export const icons={read:'GLANCE',thinking:'OnIt',running:'OnIt',codex:'OnIt',writing:'OnIt',waiting:'',done:'DONE',failed:'ERROR'};
 type Stage=keyof typeof icons;
 type Row={stage:Stage|'new'|'clear',reaction:string|null,locked:number};
 const index=(env:Env,id:string)=>deliveryKey(env,id,'progress');
@@ -24,9 +24,12 @@ export async function setProgress(env:Env,id:string,stage:Stage){
  const row=await lock(env,key);
  let reaction=row.reaction,current=row.stage,problem=null;
  try{
-  if(current==='done'||current==='clear'||(stage==='read'&&current!=='new')||(current===stage&&(reaction||!icons[stage])))return {stage:current};
+  // Historical thinking/writing rows may still have the older icon. Normalize
+  // only if this specific message receives a new authorized progress update.
+  const legacyIcon=current==='thinking'||current==='writing';
+  if(current==='done'||current==='clear'||(stage==='read'&&current!=='new')||(!legacyIcon&&current===stage&&(reaction||!icons[stage])))return {stage:current};
   if(stage==='thinking'||stage==='running'||stage==='codex'||stage==='writing')await timing(env,id,'started');
-  if(reaction&&current!=='new'&&icons[current]===icons[stage]&&icons[stage]){
+  if(reaction&&!legacyIcon&&current!=='new'&&icons[current]===icons[stage]&&icons[stage]){
    current=stage;
    return {stage};
   }
@@ -45,7 +48,7 @@ export async function setProgress(env:Env,id:string,stage:Stage){
  }catch(e){problem=e instanceof Failure?e.category:'reaction_failed';throw e}
  finally{
   await env.DB.prepare('UPDATE progress SET locked=0,stage=?,reaction=?,problem=? WHERE id=? AND locked=?')
-   .bind(current,reaction,problem,key,row.locked).run();
+   .bind(problem?current:current==='thinking'||current==='writing'||current==='codex'?'running':current,reaction,problem,key,row.locked).run();
  }
 }
 export async function markWaiting(env:Env,sourceId:string,replyId:string,token:string){

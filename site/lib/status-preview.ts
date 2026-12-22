@@ -4,11 +4,11 @@ import {deliveryKey} from './events/dedup';
 import {decrypt,encrypt} from './runtime/crypto';
 import {Failure,type Env} from './runtime/config';
 
-export const previewStages=['read','thinking','running','writing','waiting','done','failed'] as const;
+export const previewStages=['read','running','waiting','done','failed'] as const;
 type Stage=typeof previewStages[number];
 const styles:Record<Stage,readonly [string,string]>={
- read:['已读','GLANCE'],thinking:['思考中','THINKING'],running:['在做了','OnIt'],
- writing:['撰写中','Typing'],waiting:['等待确认','OKR'],done:['已完成','DONE'],failed:['失败','ERROR']
+ read:['已读','GLANCE'],running:['在做了','OnIt'],
+ waiting:['待检查','OKR'],done:['已完成','DONE'],failed:['错误','ERROR']
 };
 type Result={status:'sent'|'reaction_unconfirmed'|'send_unconfirmed'|'destination_unverified';stage:Stage;message_id?:string;thread_id:string};
 
@@ -36,7 +36,7 @@ export async function statusPreview(env:Env,sourceId:string,stage:Stage):Promise
  const [label,emoji]=styles[stage];
  try{
   const reply=(await api(env,'im/v1/messages/'+sourceId+'/reply',{
-   msg_type:'text',content:JSON.stringify({text:'状态演示（非真实任务）：'+label}),
+   msg_type:'text',content:JSON.stringify({text:label}),
    reply_in_thread:true,uuid:deliveryKey(env,key,'status-preview-reply').slice(0,48)
   },token)).data;
   const id=target.shape.message_id.safeParse(reply?.message_id);

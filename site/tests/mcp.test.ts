@@ -80,7 +80,7 @@ it('adds native OKR only to the bot reply; clears only that reaction after exact
  const post=calls.find(r=>r.path.endsWith('/reply'))!;
  expect(JSON.parse(post.body.content).text).toBe('Please confirm');
  expect(calls.filter(r=>r.path.endsWith('om_waiting1/reactions')).map(r=>r.body.reaction_type.emoji_type)).toEqual(['OKR']);
- expect(calls.filter(r=>r.body?.reaction_type).slice(0,4).map(r=>r.body.reaction_type.emoji_type)).toEqual(['GLANCE','THINKING','OnIt','Typing']);
+ expect(calls.filter(r=>r.body?.reaction_type).map(r=>r.body.reaction_type.emoji_type)).toEqual(['GLANCE','OnIt','OKR']);
  const now=Date.now(),clears=()=>calls.filter(x=>x.method==='DELETE'&&x.path.includes('om_waiting1'));
  await track(env,incoming('om_not_reply','允许'),now,now,'fixture');
  await track(env,incoming('om_other_chat','允许','om_waiting1','oc_unrelated'),now,now,'fixture');
@@ -386,7 +386,7 @@ it('does not manufacture a thread ID or repost an already-sent opening reply',as
  expect(posts).toBe(2);
 });
 
-it('sends seven status samples into the verified source thread and marks only new bot replies',async()=>{
+it('sends five status samples into the verified source thread and marks only new bot replies',async()=>{
  const calls:{path:string,body:any}[]=[];
  let sent=0;
  const id='om_preview_source';
@@ -403,16 +403,17 @@ it('sends seven status samples into the verified source thread and marks only ne
   return api({items:[{message_id:id,thread_id:'omt_fixture',chat_id:'oc_fixture',msg_type:'text',body:{content:'{}'},sender:{id:'sender',sender_type:'user'}}]});
  });
  await authorize(id,'group');
- const entries=[['read','GLANCE'],['thinking','THINKING'],['running','OnIt'],['writing','Typing'],['waiting','OKR'],['done','DONE'],['failed','ERROR']];
- for(const [i,[stage,emoji]] of entries.entries()){
+ const entries=[['read','GLANCE','已读'],['running','OnIt','在做了'],['waiting','OKR','待检查'],['done','DONE','已完成'],['failed','ERROR','错误']];
+ for(const [i,[stage,emoji,label]] of entries.entries()){
   const p={message_id:id,stage};
   const first=await tool('feishu_status_preview',p);
   expect(result(first)).toEqual({status:'sent',message_id:'om_sample'+i,thread_id:'omt_fixture',stage});
   expect(result(await tool('feishu_status_preview',p))).toEqual(result(first));
   expect(calls.filter(c=>c.path.endsWith('om_sample'+i+'/reactions')).map(c=>c.body.reaction_type.emoji_type)).toEqual([emoji]);
  }
- expect(calls.filter(c=>c.path.endsWith('/reply'))).toHaveLength(7);
- expect(new Set(calls.filter(c=>c.path.endsWith('/reply')).map(c=>c.body.uuid)).size).toBe(7);
+ expect(calls.filter(c=>c.path.endsWith('/reply'))).toHaveLength(5);
+ expect(calls.filter(c=>c.path.endsWith('/reply')).map(c=>JSON.parse(c.body.content).text)).toEqual(entries.map(e=>e[2]));
+ expect(new Set(calls.filter(c=>c.path.endsWith('/reply')).map(c=>c.body.uuid)).size).toBe(5);
  expect(db.prepare('SELECT COUNT(*) n FROM pending_reactions').get()).toEqual({n:0});
  expect(calls.filter(c=>c.path.endsWith(id+'/reactions')).map(c=>c.body.reaction_type.emoji_type)).toEqual(['GLANCE']);
  expect((await tool('feishu_status_preview',{message_id:id,stage:'custom'})).isError).toBe(true);
@@ -434,7 +435,7 @@ it('does not react to an off-thread reply or repeat uncertain sends/reactions',a
   return api({items:[{message_id:id,chat_id:'oc_fixture',thread_id:thread,msg_type:'text',body:{content:'{}'},sender:{id:'sender',sender_type:'user'}}]});
  });
  await authorize(id);
- for(const [stage,mode,want] of [['read','send','send_unconfirmed'],['thinking','thread','destination_unverified'],['running','reaction','reaction_unconfirmed']]){
+ for(const [stage,mode,want] of [['read','send','send_unconfirmed'],['waiting','thread','destination_unverified'],['running','reaction','reaction_unconfirmed']]){
   fail=mode;
   const p={message_id:id,stage};
   expect(result(await tool('feishu_status_preview',p)).status).toBe(want);
