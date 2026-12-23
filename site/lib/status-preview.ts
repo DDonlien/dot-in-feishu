@@ -7,13 +7,16 @@ import {Failure,type Env} from './runtime/config';
 
 export const previewStages=['read','running','waiting','done','failed'] as const;
 type Stage=typeof previewStages[number];
-const styles:Record<Stage,readonly [string,string]>={
- read:['已读',icons.read],running:['在做了',icons.running],
+const styles:Record<Exclude<Stage,'read'>,readonly [string,string]>={
+ running:['在做了',icons.running],
  waiting:['待检查','OKR'],done:['已完成',icons.done],failed:['错误',icons.failed]
 };
 type Result={status:'sent'|'reaction_unconfirmed'|'send_unconfirmed'|'destination_unverified';stage:Stage;message_id?:string;thread_id:string};
 
 export async function statusPreview(env:Env,sourceId:string,stage:Stage):Promise<Result>{
+ // Keep the legacy input value for a precise, side-effect-free error. A label-only
+ // bot message or emoji would not constitute a genuine Feishu read receipt.
+ if(stage==='read')throw new Failure('native_read_receipt_api_unavailable');
  const {chat,token,msg,chatKind}=await scopedSource(env,sourceId);
  const thread=msg.thread_id;
  if((chatKind!=='group'&&chatKind!=='p2p')||!thread||!/^omt_[A-Za-z0-9_-]{5,128}$/.test(thread))

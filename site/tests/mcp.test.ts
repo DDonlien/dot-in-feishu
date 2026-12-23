@@ -39,7 +39,7 @@ const tool=(name:string,args:object)=>rpc('tools/call',{name,arguments:args});
 const result=(r:{content:{text:string}[]})=>JSON.parse(r.content[0].text);
 const api=(data:object)=>Response.json({code:0,data});
 const token=()=>Response.json({code:0,tenant_access_token:'fake',expire:7200});
-it('clears the read mark on ordinary replies and marks DONE only on explicit completion',async()=>{
+it('adds no read mark on receipt or ordinary replies and marks DONE only on explicit completion',async()=>{
  let count=0;
  const requests:{path:string,method:string,body:any}[]=[];
  vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
@@ -52,6 +52,10 @@ it('clears the read mark on ordinary replies and marks DONE only on explicit com
  expect(list.tools.map((t:{name:string})=>t.name)).toContain('feishu_read_image');
  expect(list.tools.find((t:{name:string})=>t.name==='feishu_reply').inputSchema.properties.reply_in_thread.type).toBe('boolean');
  await authorize('om_source0');await authorize('om_source1');await authorize('om_source2');
+ expect(requests).toHaveLength(0);
+ for(const id of ['om_source0','om_source1','om_source2']){
+  expect(db.prepare('SELECT stage,reaction FROM progress WHERE id=?').get(deliveryKey(env,id,'progress'))).toEqual({stage:'read',reaction:null});
+ }
  const a=await tool('feishu_reply',{message_id:'om_source0',text:'Short'});
  const b=await tool('feishu_reply',{message_id:'om_source1',text:'In thread',reply_in_thread:true});
  const c=await tool('feishu_reply',{message_id:'om_source2',text:'Task actually completed',outcome:'done'});
@@ -61,7 +65,8 @@ it('clears the read mark on ordinary replies and marks DONE only on explicit com
  const replies=requests.filter(r=>r.path.endsWith('/reply'));
  expect(replies[0].body).not.toHaveProperty('reply_in_thread');
  expect(replies[1].body.reply_in_thread).toBe(true);
- expect(requests.filter(r=>r.body?.reaction_type).map(r=>r.body.reaction_type.emoji_type)).toEqual(['CheckMark','CheckMark','CheckMark','DONE']);
+ expect(requests.filter(r=>r.body?.reaction_type).map(r=>r.body.reaction_type.emoji_type)).toEqual(['DONE']);
+ expect(requests.filter(r=>r.method==='DELETE')).toHaveLength(0);
 });
 it('adds native OKR only to the bot reply; clears only that reaction after exact contextual confirmation',async()=>{
  const calls:{path:string,method:string,body:any}[]=[];
@@ -84,7 +89,7 @@ it('adds native OKR only to the bot reply; clears only that reaction after exact
  const post=calls.find(r=>r.path.endsWith('/reply'))!;
  expect(JSON.parse(post.body.content).text).toBe('Please confirm');
  expect(calls.filter(r=>r.path.endsWith('om_waiting1/reactions')).map(r=>r.body.reaction_type.emoji_type)).toEqual(['OKR']);
- expect(calls.filter(r=>r.body?.reaction_type).map(r=>r.body.reaction_type.emoji_type)).toEqual(['CheckMark','OnIt','OKR']);
+ expect(calls.filter(r=>r.body?.reaction_type).map(r=>r.body.reaction_type.emoji_type)).toEqual(['OnIt','OKR']);
  const now=Date.now(),clears=()=>calls.filter(x=>x.method==='DELETE'&&x.path.includes('om_waiting1'));
  await track(env,incoming('om_not_reply','允许'),now,now,'fixture');
  await track(env,incoming('om_other_chat','允许','om_waiting1','oc_unrelated'),now,now,'fixture');
@@ -390,7 +395,7 @@ it('does not manufacture a thread ID or repost an already-sent opening reply',as
  expect(posts).toBe(2);
 });
 
-it('sends five status samples into the verified source thread and marks only new bot replies',async()=>{
+it('sends four progress samples into the verified source thread and never imitates a native read receipt',async()=>{
  const calls:{path:string,body:any}[]=[];
  let sent=0;
  const id='om_preview_source';
@@ -407,7 +412,10 @@ it('sends five status samples into the verified source thread and marks only new
   return api({items:[{message_id:id,thread_id:'omt_fixture',chat_id:'oc_fixture',msg_type:'text',body:{content:'{}'},sender:{id:'sender',sender_type:'user'}}]});
  });
  await authorize(id,'group');
- const entries=[['read','CheckMark','已读'],['running','OnIt','在做了'],['waiting','OKR','待检查'],['done','DONE','已完成'],['failed','CrossMark','错误']];
+ const read=await tool('feishu_status_preview',{message_id:id,stage:'read'});
+ expect(result(read)).toEqual({error:'native_read_receipt_api_unavailable'});
+ expect(calls).toHaveLength(0);
+ const entries=[['running','OnIt','在做了'],['waiting','OKR','待检查'],['done','DONE','已完成'],['failed','CrossMark','错误']];
  for(const [i,[stage,emoji,label]] of entries.entries()){
   const p={message_id:id,stage};
   const first=await tool('feishu_status_preview',p);
@@ -415,11 +423,11 @@ it('sends five status samples into the verified source thread and marks only new
   expect(result(await tool('feishu_status_preview',p))).toEqual(result(first));
   expect(calls.filter(c=>c.path.endsWith('om_sample'+i+'/reactions')).map(c=>c.body.reaction_type.emoji_type)).toEqual([emoji]);
  }
- expect(calls.filter(c=>c.path.endsWith('/reply'))).toHaveLength(5);
+ expect(calls.filter(c=>c.path.endsWith('/reply'))).toHaveLength(4);
  expect(calls.filter(c=>c.path.endsWith('/reply')).map(c=>JSON.parse(c.body.content).text)).toEqual(entries.map(e=>e[2]));
- expect(new Set(calls.filter(c=>c.path.endsWith('/reply')).map(c=>c.body.uuid)).size).toBe(5);
+ expect(new Set(calls.filter(c=>c.path.endsWith('/reply')).map(c=>c.body.uuid)).size).toBe(4);
  expect(db.prepare('SELECT COUNT(*) n FROM pending_reactions').get()).toEqual({n:0});
- expect(calls.filter(c=>c.path.endsWith(id+'/reactions')).map(c=>c.body.reaction_type.emoji_type)).toEqual(['CheckMark']);
+ expect(calls.filter(c=>c.path.endsWith(id+'/reactions'))).toHaveLength(0);
  expect((await tool('feishu_status_preview',{message_id:id,stage:'custom'})).isError).toBe(true);
 });
 it('does not react to an off-thread reply or repeat uncertain sends/reactions',async()=>{
@@ -439,7 +447,7 @@ it('does not react to an off-thread reply or repeat uncertain sends/reactions',a
   return api({items:[{message_id:id,chat_id:'oc_fixture',thread_id:thread,msg_type:'text',body:{content:'{}'},sender:{id:'sender',sender_type:'user'}}]});
  });
  await authorize(id);
- for(const [stage,mode,want] of [['read','send','send_unconfirmed'],['waiting','thread','destination_unverified'],['running','reaction','reaction_unconfirmed']]){
+ for(const [stage,mode,want] of [['failed','send','send_unconfirmed'],['waiting','thread','destination_unverified'],['running','reaction','reaction_unconfirmed']]){
   fail=mode;
   const p={message_id:id,stage};
   expect(result(await tool('feishu_status_preview',p)).status).toBe(want);
@@ -498,9 +506,10 @@ it('does not overwrite, delete, or re-send legacy read and error preview example
   const intent=deliveryKey(env,original,'status-preview-intent:'+stage);
   const data=await encrypt(JSON.stringify(saved),env.SUBSCRIPTION_ENCRYPTION_KEY,key);
   db.prepare('INSERT INTO topic_jobs(id,intent,created,result) VALUES(?,?,?,?)').run(key,intent,Date.now(),data);
-  expect(result(await tool('feishu_status_preview',{message_id:original,stage}))).toEqual(saved);
+  expect(result(await tool('feishu_status_preview',{message_id:original,stage}))).toEqual(stage==='read'?{error:'native_read_receipt_api_unavailable'}:saved);
+  expect(db.prepare('SELECT result FROM topic_jobs WHERE id=?').get(key)).toEqual({result:data});
  }
- expect(calls.map(c=>c.method)).toEqual(['GET','GET']);
+ expect(calls.map(c=>c.method)).toEqual(['GET']);
 });
 
 it('resolves 这个 using exact quoted group card and traverses Wiki to Base without activating a link',async()=>{
@@ -566,7 +575,7 @@ it('removes OnIt from the progress receipt on completion, never marks a plain an
  const ask={message_id:'om_task00',text:'working'};
  await tool('feishu_reply',{...ask,outcome:'thinking'});
  await tool('feishu_reply',{...ask,text:'result',outcome:'done'});
- expect(log).toEqual(['POST om_task00/reactions CheckMark','DELETE om_task00/reactions/own ','POST om_reply_00/reactions OnIt','DELETE om_reply_00/reactions/own ','POST om_task00/reactions DONE']);
+ expect(log).toEqual(['POST om_reply_00/reactions OnIt','DELETE om_reply_00/reactions/own ','POST om_task00/reactions DONE']);
 });
 
 it('requests all enabled user scopes, binds the owner, renews with rotation and never exposes credentials',async()=>{

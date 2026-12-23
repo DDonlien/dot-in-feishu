@@ -65,11 +65,11 @@ it('delivers one encrypted webhook and its owner follow-up only in the same grou
  env.CALLBACK_ALLOWED_ORIGINS='https://example.org';
  db.prepare("INSERT INTO subscriptions(id,owner,name,args,conversation,callback,secret,secret_hash,verified_at,created_at,expires_at,active) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)")
   .run(sub,'owner','feishu.message.created','{}','*','https://example.org/callback',secret,'test',now,now,now+360000);
- const events:any[]=[];
+ const events:any[]=[],reactions:unknown[]=[];
  vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
   if(url==='https://example.org/callback'){events.push(JSON.parse(String(init.body)).data);return Response.json({})}
   if(url.includes('tenant_access_token'))return Response.json({code:0,tenant_access_token:'fake',expire:7200});
-  if(url.includes('reactions'))return Response.json({code:0,data:{reaction_id:'fixture'}});
+  if(url.includes('reactions')){reactions.push(init.body);return Response.json({code:0,data:{reaction_id:'fixture'}})}
   if(url.endsWith('om_entry11'))return Response.json({code:0,data:{items:[{message_id:'om_entry11',chat_id:'oc_source',msg_type:'text',body:{content:'{"text":"https://foo.feishu.cn/base/BaseABC"}'}}]}});
   throw Error('unexpected');
  });
@@ -86,6 +86,8 @@ it('delivers one encrypted webhook and its owner follow-up only in the same grou
   await send('om_random1');await send('om_entry11','oc_source',true);await send('om_entry11','oc_source',true);
   await send('om_next111');await send('om_next112','oc_other');await send('om_next113','oc_source',false,'other');
   expect(events.map(x=>x.message_id)).toEqual(['om_entry11','om_next111']);
+  expect(reactions).toHaveLength(0);
+  expect(db.prepare('SELECT stage,reaction FROM progress ORDER BY received').all()).toEqual([{stage:'read',reaction:null},{stage:'read',reaction:null}]);
   expect(events[1].followup).toBe(true);
   expect(JSON.parse(events[1].quoted_message).assets[0].token).toBe('BaseABC');
   expect(db.prepare("SELECT total FROM dot_ingress WHERE kind='webhook'").get()).toMatchObject({total:3});

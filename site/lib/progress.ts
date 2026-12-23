@@ -2,7 +2,9 @@ import {type Env,Failure} from './runtime/config';
 import {encrypt,decrypt} from './runtime/crypto';
 import {deliveryKey} from './events/dedup';
 import {api,auth,target} from './feishu';
-export const icons={read:'CheckMark',thinking:'OnIt',running:'OnIt',codex:'OnIt',writing:'OnIt',clear:'',waiting:'',done:'DONE',failed:'CrossMark'};
+// Receipt tracking is internal. Feishu's public bot API does not expose an incoming-message read-receipt write.
+// Never use a reaction as a substitute for Feishu's native read label.
+export const icons={read:'',thinking:'OnIt',running:'OnIt',codex:'OnIt',writing:'OnIt',clear:'',waiting:'',done:'DONE',failed:'CrossMark'};
 type Stage=keyof typeof icons;
 type Row={stage:Stage|'new'|'clear',reaction:string|null,question:string|null,locked:number};
 const index=(env:Env,id:string)=>deliveryKey(env,id,'progress');
@@ -32,6 +34,11 @@ export async function setProgress(env:Env,id:string,stage:Stage,replyId?:string)
   const owner=question?.startsWith('at:')?await decrypt(question.slice(3),env.SUBSCRIPTION_ENCRYPTION_KEY,key):id;
   const destination=replyId||id;
   if(reaction&&owner===destination&&!legacyIcon&&current!=='new'&&icons[current]===icons[stage]&&icons[stage]){
+   current=stage;
+   return {stage};
+  }
+  // No Feishu API call is needed for a newly received message or a plain answer with no marker.
+  if(!reaction&&!icons[stage]){
    current=stage;
    return {stage};
   }
