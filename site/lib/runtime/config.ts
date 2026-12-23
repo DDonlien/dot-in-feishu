@@ -1,5 +1,6 @@
 export interface Env {
   DB: D1Database;
+  FEISHU_DIRECT_ONLY?:string;
   APP_ID:string;
   FEISHU_APP_SECRET:string;
   FEISHU_ENCRYPT_KEY:string; FEISHU_VERIFY_TOKEN:string;
@@ -11,7 +12,7 @@ export interface Env {
   SITES_IDENTITY_VERIFIED: string;
 }
 export class Failure extends Error {
-  constructor(public category: string, public retryAfter?: number) { super(category); }
+  constructor(public category: string, public retryAfter?: number, public requiredScopes?:string[]) { super(category); }
 }
 export function requireConfig(env: Env, keys: (keyof Env)[]) {
   if (keys.some(key => !env[key])) throw new Failure('configuration_missing');

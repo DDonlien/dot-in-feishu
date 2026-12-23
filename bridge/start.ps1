@@ -7,7 +7,7 @@ $info.FileName = $node
 $info.WorkingDirectory = $root
 $info.Arguments = 'bridge.cjs'
 if ($Mode -eq 'pair') {
-  if ($AppId -cnotmatch '^cli_[a-z0-9]+$' -or $Endpoint -cnotmatch '^https://[a-z0-9.-]+/api/event$') { throw 'Invalid pair arguments' }
+  if ($AppId -cnotmatch '^cli_[a-z0-9]+$' -or $Endpoint -cnotmatch '^https://[a-z0-9.-]+/(?:api/event|feishu/webhook)$') { throw 'Invalid pair arguments' }
   $info.Arguments = "pair.cjs $AppId $Endpoint"
 }
 if ($Mode -eq 'check') { $info.Arguments = 'bridge.cjs --check' }

@@ -1,3 +1,4 @@
+import {remember} from './routing';
 import {api,target} from './feishu';
 import {scopedSource} from './resources';
 import {deliveryKey} from './events/dedup';
@@ -91,6 +92,7 @@ export async function createTopic(env:Env,sourceId:string,title:string,body:stri
    const nativeThread=created.thread_id;
    if(isThread(nativeThread)&&nativeThread!==msg.thread_id)state.thread_id=nativeThread;
    await save();
+   await remember(env,chat,root,id,state.thread_id).catch(()=>console.error('topic_route_unavailable'));
    return result(state.thread_id?undefined:'native_thread_id_unavailable');
   }catch(error){return result(reason(error))}
  }finally{
@@ -98,13 +100,15 @@ export async function createTopic(env:Env,sourceId:string,title:string,body:stri
   try{await env.DB.prepare('DELETE FROM topic_jobs WHERE created<? AND locked=0').bind(Date.now()-86400000).run()}catch{/* Retention can retry on next invocation. */}
  }
 }
-export async function context(env:Env,id:string,requested:'auto'|'chat'|'thread',limit:number){
+export async function context(env:Env,id:string,requested:'auto'|'chat'|'thread',limit:number,cursor?:string){
  const {chat,token,msg,chatKind}=await scopedSource(env,id);
  const native=msg.thread_id;
  const scope=requested==='auto'?(isThread(native)?'thread':'chat'):requested;
  if(scope==='thread'&&!isThread(native))throw new Failure('source_has_no_verified_thread');
  const query=new URLSearchParams({container_id_type:scope,container_id:scope==='thread'?native!:chat,
   sort_type:'ByCreateTimeDesc',page_size:String(limit)});
+ if(cursor)query.set('page_token',cursor);
+ query.set('card_msg_content_type','user_card_content');
  // Threads cannot use Feishu's time filters. Chat results stay within a week.
  if(scope==='chat')query.set('start_time',String(Math.floor(Date.now()/1000)-7*86400));
  let r;
@@ -132,5 +136,5 @@ export async function context(env:Env,id:string,requested:'auto'|'chat'|'thread'
    source_content:omitted?null:raw,content_omitted:omitted});
  }
  return {scope,conversation_id:chat,...(scope==='thread'?{thread_id:native}:{}),
-  messages,has_more:r.data.has_more===true};
+  messages,has_more:r.data.has_more===true,next_cursor:r.data.page_token??null};
 }

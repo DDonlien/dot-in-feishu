@@ -1,10 +1,10 @@
 import {type Env,Failure} from './runtime/config';
-import {encrypt} from './runtime/crypto';
+import {encrypt,decrypt} from './runtime/crypto';
 import {deliveryKey} from './events/dedup';
 import {api,auth,target} from './feishu';
-export const icons={read:'CheckMark',thinking:'OnIt',running:'OnIt',codex:'OnIt',writing:'OnIt',waiting:'',done:'DONE',failed:'CrossMark'};
+export const icons={read:'CheckMark',thinking:'OnIt',running:'OnIt',codex:'OnIt',writing:'OnIt',clear:'',waiting:'',done:'DONE',failed:'CrossMark'};
 type Stage=keyof typeof icons;
-type Row={stage:Stage|'new'|'clear',reaction:string|null,locked:number};
+type Row={stage:Stage|'new'|'clear',reaction:string|null,question:string|null,locked:number};
 const index=(env:Env,id:string)=>deliveryKey(env,id,'progress');
 const pendingIndex=(env:Env,id:string)=>deliveryKey(env,id,'waiting-reply');
 export async function timing(env:Env,id:string,field:'started'|'sending'|'sent'|'delivered'){
@@ -19,36 +19,41 @@ async function lock(env:Env,key:string){
  }
  throw new Failure('progress_busy');
 }
-export async function setProgress(env:Env,id:string,stage:Stage){
+export async function setProgress(env:Env,id:string,stage:Stage,replyId?:string){
  const key=index(env,id);
  const row=await lock(env,key);
- let reaction=row.reaction,current=row.stage,problem=null;
+ let reaction=row.reaction,current=row.stage,problem=null,question=row.question;
  try{
   // Historical thinking/writing rows may still have the older icon. Normalize
   // only if this specific message receives a new authorized progress update.
   const legacyIcon=current==='thinking'||current==='writing';
-  if(current==='done'||current==='clear'||(stage==='read'&&current!=='new')||(!legacyIcon&&current===stage&&(reaction||!icons[stage])))return {stage:current};
+  if(current==='done'||(stage==='clear'&&!['new','read','running','thinking','writing','codex'].includes(current))||(stage==='read'&&current!=='new')||(!replyId&&!legacyIcon&&current===stage&&(reaction||!icons[stage])))return {stage:current};
   if(stage==='thinking'||stage==='running'||stage==='codex'||stage==='writing')await timing(env,id,'started');
-  if(reaction&&!legacyIcon&&current!=='new'&&icons[current]===icons[stage]&&icons[stage]){
+  const owner=question?.startsWith('at:')?await decrypt(question.slice(3),env.SUBSCRIPTION_ENCRYPTION_KEY,key):id;
+  const destination=replyId||id;
+  if(reaction&&owner===destination&&!legacyIcon&&current!=='new'&&icons[current]===icons[stage]&&icons[stage]){
    current=stage;
    return {stage};
   }
-  const token=await auth(env),path='im/v1/messages/'+id+'/reactions';
+  const token=await auth(env),path=(message:string)=>'im/v1/messages/'+message+'/reactions';
   if(reaction){
-   await api(env,path+'/'+encodeURIComponent(reaction),undefined,token,'DELETE');
+   await api(env,path(owner)+'/'+encodeURIComponent(reaction),undefined,token,'DELETE');
    reaction=null;
+   question=null;
   }
   if(icons[stage]){
-   const r=await api(env,path,{reaction_type:{emoji_type:icons[stage]}},token);
+   const at=destination===id?null:'at:'+await encrypt(destination,env.SUBSCRIPTION_ENCRYPTION_KEY,key);
+   const r=await api(env,path(destination),{reaction_type:{emoji_type:icons[stage]}},token);
    if(!r.data?.reaction_id)throw new Failure('reaction_missing');
    reaction=r.data.reaction_id;
+   question=at;
   }
   current=stage;
   return {stage};
  }catch(e){problem=e instanceof Failure?e.category:'reaction_failed';throw e}
  finally{
-  await env.DB.prepare('UPDATE progress SET locked=0,stage=?,reaction=?,problem=? WHERE id=? AND locked=?')
-   .bind(problem?current:current==='thinking'||current==='writing'||current==='codex'?'running':current,reaction,problem,key,row.locked).run();
+  await env.DB.prepare('UPDATE progress SET locked=0,stage=?,reaction=?,question=?,problem=? WHERE id=? AND locked=?')
+   .bind(problem?current:current==='thinking'||current==='writing'||current==='codex'?'running':current,reaction,question,problem,key,row.locked).run();
  }
 }
 export async function markWaiting(env:Env,sourceId:string,replyId:string,token:string){

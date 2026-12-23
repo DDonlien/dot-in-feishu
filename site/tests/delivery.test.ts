@@ -58,3 +58,50 @@ it('accepts authenticated bridge packets and rejects stale, foreign and altered 
  expect(await request(msg,0)).toBe(403);
  expect(await request(msg,Date.now(),true)).toBe(403);
 });
+
+it('delivers one encrypted webhook and its owner follow-up only in the same group, preserving the actual quote',async()=>{
+ const now=Date.now(),sub='test-sub';
+ const secret=await seal('whsec_'+Buffer.alloc(32,7).toString('base64'),env.SUBSCRIPTION_ENCRYPTION_KEY,sub);
+ env.CALLBACK_ALLOWED_ORIGINS='https://example.org';
+ db.prepare("INSERT INTO subscriptions(id,owner,name,args,conversation,callback,secret,secret_hash,verified_at,created_at,expires_at,active) VALUES (?,?,?,?,?,?,?,?,?,?,?,1)")
+  .run(sub,'owner','feishu.message.created','{}','*','https://example.org/callback',secret,'test',now,now,now+360000);
+ const events:any[]=[];
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url==='https://example.org/callback'){events.push(JSON.parse(String(init.body)).data);return Response.json({})}
+  if(url.includes('tenant_access_token'))return Response.json({code:0,tenant_access_token:'fake',expire:7200});
+  if(url.includes('reactions'))return Response.json({code:0,data:{reaction_id:'fixture'}});
+  if(url.endsWith('om_entry11'))return Response.json({code:0,data:{items:[{message_id:'om_entry11',chat_id:'oc_source',msg_type:'text',body:{content:'{"text":"https://foo.feishu.cn/base/BaseABC"}'}}]}});
+  throw Error('unexpected');
+ });
+ const send=async(message_id:string,chat_id='oc_source',mention=false,sender='owner')=>{
+  const value={header:{token:'test',app_id:'test',event_type:'im.message.receive_v1'},event:{
+   sender:{sender_type:'user',sender_id:{open_id:sender}},message:{message_id,chat_id,chat_type:'group',content:'{"text":"这个"}',message_type:'text',create_time:String(now),
+    ...(mention?{mentions:[{id:{open_id:'bot'}}]}:{parent_id:'om_entry11'})}}};
+  const tasks:Promise<unknown>[]=[];
+  const r=await webhook(event(value),env,{waitUntil(p){tasks.push(p)}});
+  expect(r.status).toBe(200);
+  await Promise.all(tasks);
+ };
+ try{
+  await send('om_random1');await send('om_entry11','oc_source',true);await send('om_entry11','oc_source',true);
+  await send('om_next111');await send('om_next112','oc_other');await send('om_next113','oc_source',false,'other');
+  expect(events.map(x=>x.message_id)).toEqual(['om_entry11','om_next111']);
+  expect(events[1].followup).toBe(true);
+  expect(JSON.parse(events[1].quoted_message).assets[0].token).toBe('BaseABC');
+  expect(db.prepare("SELECT total FROM dot_ingress WHERE kind='webhook'").get()).toMatchObject({total:3});
+  env.FEISHU_DIRECT_ONLY='true';
+  expect((await receive(req(msg),env)).status).toBe(403);
+  expect((await webhook(event({type:'url_verification',token:'test',challenge:'ok'},false),env)).status).toBe(200);
+ }finally{vi.unstubAllGlobals();env.FEISHU_DIRECT_ONLY='false'}
+});
+
+it('responds to verified plaintext challenge only and always returns JSON for malformed events',async()=>{
+ const post=(body:unknown)=>webhook(new Request('https://example.org/feishu/webhook',{method:'POST',body:JSON.stringify(body)}),env);
+ const c={type:'url_verification',challenge:'check',token:'test'};
+ expect(await (await post(c)).json()).toEqual({challenge:'check'});
+ for(const body of [{...c,token:'other'},{event:{message:msg},token:'test'},{}]){
+  const rejected=await post(body);
+  expect(rejected.status).toBe(403);
+  expect(await rejected.json()).toMatchObject({code:403});
+ }
+});

@@ -3,7 +3,8 @@ function parse(input,{appId,sender,bot}){
  const m=input.message,who=input.sender;
  if(!m||input.app_id!==appId||who?.sender_type!=='user'||who?.sender_id?.open_id!==sender)return;
  const mentions_bot=!!m.mentions?.some(x=>x.id?.open_id===bot);
- if(m.chat_type!=='p2p'&&!(m.chat_type==='group'&&mentions_bot))return;
+ // The Site alone knows which owner threads were activated or created by Dot.
+ if(m.chat_type!=='p2p'&&!(m.chat_type==='group'&&(mentions_bot||m.parent_id||m.root_id||m.thread_id)))return;
  if(typeof m.message_type!=='string'||!m.message_type||m.message_type.length>64)return;
  const raw=typeof m.content==='string'?m.content:'';
  const retain=raw.length<=24000&&Buffer.byteLength(JSON.stringify(raw))<=48000;
@@ -18,7 +19,7 @@ function status(state){console.log(new Date().toISOString(),state)}
 async function main(){
  const cfg=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'config.json'),'utf8'));
  const {appId,sender,bot,endpoint}=cfg;
- if(!/^https:\/\/[a-z0-9.-]+\/api\/event$/.test(endpoint)||!/^cli_[a-z0-9]+$/.test(appId)||![sender,bot].every(x=>/^ou_[a-z0-9]+$/.test(x))||sender===bot)throw Error('missing configuration');
+ if(!/^https:\/\/[a-z0-9.-]+\/(?:api\/event|feishu\/webhook)$/.test(endpoint)||!/^cli_[a-z0-9]+$/.test(appId)||![sender,bot].every(x=>/^ou_[a-z0-9]+$/.test(x))||sender===bot)throw Error('missing configuration');
  const appSecret=fs.readFileSync(process.env.CREDENTIALS_DIRECTORY?require('node:path').join(process.env.CREDENTIALS_DIRECTORY,'feishu') : 0,'utf8').trim();
  if(!appSecret)throw Error('missing credential');
  async function post(body){
@@ -45,7 +46,7 @@ async function main(){
     for (const delay of [0,2500,10000]){
      if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
      const code=await post(body).catch(()=>0);status('event_'+code);
-     if(code===202)break;
+     if(code===202||code===403)break;
     }
    }catch{status('event_error')}
  }});

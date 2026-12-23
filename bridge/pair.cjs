@@ -8,7 +8,7 @@ function match(e,appId,code){
 }
 async function main(){
  const [appId,endpoint]=process.argv.slice(2);
- if(!/^cli_[a-z0-9]+$/.test(appId)||!/^https:\/\/[a-z0-9.-]+\/api\/event$/.test(endpoint))throw Error();
+ if(!/^cli_[a-z0-9]+$/.test(appId)||!/^https:\/\/[a-z0-9.-]+\/(?:api\/event|feishu\/webhook)$/.test(endpoint))throw Error();
  const dst=path.join(__dirname,'config.json');
  if(fs.existsSync(dst))throw Error();
  const appSecret=fs.readFileSync(process.env.CREDENTIALS_DIRECTORY?path.join(process.env.CREDENTIALS_DIRECTORY,'feishu'):0,'utf8').trim();

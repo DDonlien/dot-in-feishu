@@ -1,3 +1,6 @@
+import {settleConsent} from '../access';
+import {follows,remember,receipt} from '../routing';
+import {quotedContext} from '../references';
 import {track,timing,setProgress} from '../progress';
 import type {z} from 'zod';
 import {createHmac} from 'node:crypto';
@@ -9,6 +12,7 @@ import {CallbackClient} from './callback';
 import {claimDelivery, finishDelivery, deliveryKey} from './dedup';
 
 export async function receive(request:Request,env:Env,ctx?:Pick<ExecutionContext,'waitUntil'>){
+ if(env.FEISHU_DIRECT_ONLY==='true')return new Response(null,{status:403});
  const stamp=request.headers.get('x-feishu-time')??'';
  const deny=()=>new Response(null,{status:403});
  if(!env.FEISHU_APP_SECRET||!env.OWNER_USER_ID||!env.SENDER_ID||!/^\d{13}$/.test(stamp)||Math.abs(Date.now()-Number(stamp))>90000)return deny();
@@ -17,20 +21,36 @@ export async function receive(request:Request,env:Env,ctx?:Pick<ExecutionContext
  if(!equal(signature,request.headers.get('x-feishu-signature')??''))return deny();
  if(body==='check')return Response.json({active:await count(env)});
  const parsed=payload.safeParse(JSON.parse(body));
- if(!parsed.success||parsed.data.sender_id!==env.SENDER_ID||(parsed.data.chat_type==='group'&&!parsed.data.mentions_bot))return deny();
+ if(!parsed.success||parsed.data.sender_id!==env.SENDER_ID)return deny();
  return ingest(env,parsed.data,Date.now(),Date.now(),'mac',ctx);
 }
 export async function ingest(env:Env,data:z.infer<typeof payload>,now:number,created:number,transport:string,ctx?:Pick<ExecutionContext,'waitUntil'>){
  const id=data.message_id;
+ if(data.sender_id!==env.SENDER_ID)return new Response(null,{status:403});
+ const follow=data.chat_type==='group'&&!data.mentions_bot;
+ if(follow&&!await follows(env,data))return new Response(null,{status:403});
+ if(transport==='mac'||transport==='bridge'||transport==='webhook')await receipt(env,transport);
+ if(data.chat_type==='group')await remember(env,data.conversation_id,id,data.thread_id);
+ await env.DB.prepare('DELETE FROM dot_routes WHERE expires_at<?').bind(now).run();
  await cleanup(env,now);
  const rows=await env.DB.prepare("SELECT * FROM subscriptions WHERE active=1 AND expires_at>? AND name=? AND owner=? AND conversation='*'").bind(now,name,env.OWNER_USER_ID).all<Subscription>();
  if(!rows.results.length)return new Response(null,{status:409});
  const src=await claimDelivery(env,id,'source',now);
  if(src)await finishDelivery(env,src,'delivered',Date.now());
  const tracking=track(env,data,now,created,transport).catch(()=>null);
+ // New owner interactions finish the most recent user-approved challenge.
+ // A pending, declined or expired consent must never block normal bot delivery.
+ if(ctx)ctx.waitUntil(settleConsent(env).catch(()=>undefined));
  const eventId=deliveryKey(env,id,'event');
- const json=JSON.stringify({eventId,name,timestamp:new Date(now).toISOString(),data,cursor:null});
+
  const send=async()=>{
+  // Enrich after acknowledgement. A missing card or a slow document API must not lose a request.
+  const quoted=await quotedContext(env,data.conversation_id,data.parent_id||data.root_id);
+  const envelope={...data};
+  delete envelope.quoted_message;
+  delete envelope.followup;
+  const json=JSON.stringify({eventId,name,timestamp:new Date(now).toISOString(),data:{...envelope,
+   ...(follow?{followup:true}:{}),...(quoted?{quoted_message:JSON.stringify(quoted)}:{})},cursor:null});
   for(const row of rows.results){
    const claim=await claimDelivery(env,id,row.id,Date.now());
    if(!claim)continue;

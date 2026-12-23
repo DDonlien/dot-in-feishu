@@ -1,5 +1,7 @@
 # FeishuDot
-Independent Feishu bridge using the SlackDot event transport under the included license.
-The owner-authenticated MCP endpoint exposes one event (feishu.message.created) and three tools for identity, replies and UTF-8 text attachments. Only messages from the configured sender in private chats or direct group mentions pass the local and hosted filters. Signed ingress requires the correct timestamp, app credential and Sites access. Delivery claims retain opaque identifiers for three hours. No message bodies are persisted in D1. A successful ingress is not confirmation of a chat reply.
 
-Run npm test and npm run typecheck before deploying. Keep this deployment isolated from the original SlackDot project.
+An owner-bound bridge with a native MCP event subscription on ChatGPT Sites. The recommended path uses Feishu HTTP event delivery to `/feishu/webhook`. The previously deployed receiver continues to work until live delivery is verified and `FEISHU_DIRECT_ONLY=true` is set. Keep the current D1 database and apply all pending migrations before deploying.
+
+Read [the operator guide](plugin/skills/use-feishudot/SKILL.md). Run `npm run typecheck`, `npm test` and `npm run build` before publishing. The owner-only MCP endpoint exposes permissions and ingress counts. The public health route cannot establish end-to-end delivery. The user and app have separate permissions. User grants are encrypted at rest. No message bodies are stored in D1.
+
+Event transport adapted from SlackDot under the included license.

@@ -35,3 +35,17 @@ export const topicJobs = sqliteTable('topic_jobs', {
   created:integer('created').notNull(), rootAt:integer('root_at'), replyAt:integer('reply_at'),
   locked:integer('locked').notNull().default(0)
 },t=>[index('topic_jobs_age').on(t.created)]);
+
+// Route keys contain a keyed digest of the chat and a message or thread id. No message bodies.
+export const routes = sqliteTable('dot_routes', {
+  id:text('id').primaryKey(), expiresAt:integer('expires_at').notNull(),
+},t=>[index('dot_route_expiry').on(t.expiresAt)]);
+
+export const grants = sqliteTable('dot_grants', {
+  id:text('id').primaryKey(), value:text('value').notNull(),
+  expiresAt:integer('expires_at').notNull(), locked:integer('locked').notNull().default(0),
+});
+
+export const ingress = sqliteTable('dot_ingress', {
+  kind:text('kind').primaryKey(), seen:integer('seen').notNull(), total:integer('total').notNull(),
+});

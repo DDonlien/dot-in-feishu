@@ -1,31 +1,53 @@
-# 按顺序部署
+# 部署 FeishuDot
 
-目标为单用户、单接收端。所有域名、账户及应用均由接收者持有。下文命令从解压根目录开始，示例大写占位符需换成实际值。命令中的参数只能放非密钥值。先核实组织允许这种数据流。
+在目标自建应用中接入同一位所有者的 Dot。先查现有应用、Site、插件和订阅。升级时原地保留已核实的资源、数据库和机密。新安装使用独立资源，避免误用其他组织的身份和凭据。
 
-## 1　预检
+## 1　准备和验证
 
-在未修改的解压目录运行 node tools/verify.mjs。检查本人账号能否使用 Sites 的 D1、MCP、私人插件与 Dot 原生事件自动化。准备 Node.js 24、npm、可创建生产项目的 Vercel 账号，以及能出站访问飞书 HTTPS、WebSocket 和转发域名的 NAS 或 PC。未安装 Docker 时可用原生 Node.js。Windows 可在 PowerShell 逐行执行，目录切换使用实际路径。
+使用 Node.js 24 和 npm。需要支持 D1、MCP 的 Sites 项目和可用的 Dot 原生事件订阅。发布包附有 SHA256SUMS 时可先运行 `node tools/verify.mjs`。在项目根目录执行以下命令。
 
-    npm ci --prefix bridge --ignore-scripts
-    node tools/check.mjs
-    cd site
-    npm ci --ignore-scripts
-    npm test
-    npm run typecheck
-    npm run build
-    cd ..
+```sh
+npm ci --prefix site --ignore-scripts
+node tools/setup.mjs --verify --build --app YOUR_APP_ID
+```
 
-tools/check.mjs 用假数据在临时目录验证配对、消息过滤、加密和中继。无真实网络收发。Windows 如缺少 Sites 构建工具，按接收者当前 Sites 插件技能使用其支持的环境。不要上传整个解压目录。
+命令会检查权限模板、模拟主人与机器人身份、测试转发和长连接兼容性、运行类型检查与集成测试，并构建 Site。它输出权限导入文件和飞书配置页地址。将占位符替换为真实值。检查网络时可加 `--site https://YOUR-SITE`，转发路径可加 `--relay https://YOUR-RELAY/api/event`。命令不发送聊天消息。
 
-## 2　建立本人的独立项目
+## 2　绑定身份
 
-1. 先创建飞书独立应用，见 feishu/README.md。拿到自己的 App ID，开启机器人。长连接配置等到第 3 步。避免把密钥复制进聊天、仓库、命令参数、日志或共享目录。
-2. 用本人的 Sites 插件和当前 sites 技能注册**全新**站点，初始私有。用其官方源码工作流打开，保留新项目绑定、Git 元数据和工具生成的工作区信息。把 site/ 作为源码导入，排除 .git、.openai、node_modules、dist、.wrangler、*.tsbuildinfo、.next、next-env.d.ts 和任何本机环境文件。把 site/.openai/hosting.json 的 d1=DB、r2=null、capabilities=["mcp"] 合并进新配置，保留新项目真实 project_id。不要直接以未绑定模板上传。确认使用新建空库，按顺序应用 drizzle/0000 至 0009，不能对其他业务库执行。已有 FeishuDot 站点仅应用尚未执行的增量迁移，详见 [升级说明](UPGRADE.md)。按插件工作流构建、同步、保存、发布私有版本，核对 DB 中 subscriptions、event_dedup、progress、pending_reactions、topic_jobs。记录平台分配的 HTTPS 根地址。
-3. 站点身份必须是该站点登录后取得的 userId。优先从可信 Sites 所有者信息取得；不确定时，在仅本人可访问的私有站点，用 /setup 已有 requireChatGPTUser 的返回值临时只向本人显示自己的 userId，核对后恢复原文件重新部署。不要拿邮箱、项目 ID、飞书 ID 或 Dot 会话 ID 代替。
-4. 用 Vercel 插件在自己的团队新建项目，框架选 Other，仅部署 relay/ 的 api/event.js 与 package.json。Production 环境变量 FEISHUDOT_SITE 填站点标准根地址，例如 https://example.user.chatgpt.site，不带尾斜线、路径或查询参数。先设变量再部署，修改后重新部署。项目不需要任何飞书或 Sites 密钥。经本人同意让生产入口无需登录即可接收 POST。优先用生产别名，不用短期预览链接；仅在默认域名不可达且本人授权时绑定独立子域名，按 Vercel 实时建议配置 DNS，核对无冲突、证书和 HTTPS。运行地址为 https://YOUR-RELAY/api/event。飞书不直接调用该地址。
-5. 入口仅转发到配置好的站点。公共访问、组织数据政策或账号能力不允许时停在对应步骤，勿关闭整个团队的保护。若双方网络允许，仍以这里的统一中继为默认，避免多种不可复用的设备方案。
+按 [飞书应用说明](feishu/README.md) 启用机器人、权限和事件加密。本人正是应用所有者的新安装，运行 `node tools/setup.mjs --app YOUR_APP_ID --derive`，用安全管道将 App Secret 输入标准输入。勿将密钥写进命令行或聊天。它会通过官方应用和机器人接口取得同一应用下两个 open_id，并仅写出非机密的 site-values.local.json。已有文件不会被覆盖。应用由 IT 持有时必须在本应用下核实使用者的 open_id，不能默认绑定 IT 或第一个发言者。
 
-## 3　配对，先于 Dot 订阅
+使用 Sites 的源码工作流导入 site/。保留目标项目自身的 Git、项目 ID 和托管配置，将模板 .openai/hosting.json 的 D1 绑定 DB、r2=null 和 MCP 能力合并进去。排除本地配置、缓存、构建输出和其他项目绑定。新库按顺序应用 drizzle/0000 到 0010，现有库只应用缺失迁移。
+
+| 站点变量 | 来源 |
+|---|---|
+| APP_ID、BOT_ID、SENDER_ID | 同一飞书应用的 ID、机器人和指定主人的 open_id |
+| OWNER_USER_ID | 本 Site 已验证的 ChatGPT 所有者身份，不能用飞书 ID 或邮箱代替 |
+| CALLBACK_ALLOWED_ORIGINS | 实际 Dot 订阅的可信 HTTPS 源，通常为 https://connectors.api.openai.com |
+| SITES_IDENTITY_VERIFIED | 确认 Sites 可信身份头不可由普通客户端伪造后置为 true |
+| FEISHU_APP_SECRET、FEISHU_ENCRYPT_KEY、FEISHU_VERIFY_TOKEN | 同一应用的三项机密，直接转存至 Sites 密钥管理 |
+| SUBSCRIPTION_ENCRYPTION_KEY | 站点独立的随机 32 字节密钥，以 Base64 保存为机密。升级保留原值 |
+| FEISHU_DIRECT_ONLY | 仅在原生加密 Webhook 实测成功后按需置为 true。此开关拒绝旧接收包，也允许签名保持完整的 HTTPS 转发 |
+
+## 3　接通 Dot
+
+按 Sites 的构建、同步、保存及发布流程部署。使飞书能公开访问 POST /feishu/webhook。保留 /mcp、/setup、/connect 的主人校验。匿名 /mcp 应返回 401 或 403。验证 Site 身份边界之后，连接站点私人插件，按 [Dot 设置](dot/SETUP.md) 复用唯一的原生订阅。核对 /setup 订阅计数为 1。应用身份可先读取已共享的资源。本人可经 /connect 在飞书完成个人授权。
+
+## 4　按顺序验证事件投递
+
+1. **优先直连**。飞书事件与回调 → 事件配置 → 订阅方式 → 将事件发送至开发者服务器。填写 `https://YOUR-SITE/feishu/webhook`，由飞书实际发起 challenge。保存后核对 `im.message.receive_v1` 已添加。需要版本发布时，检查差异和成员范围再发布。
+2. **仅转发加密 Webhook**。如果飞书收到 HTML、超时或直连持续失败，检查 /health、Worker 日志和 challenge 计数。可使用本部署的 relay/ 在 Vercel 配置固定的 FEISHUDOT_SITE，值为无尾斜杠的 https://YOUR-SITE 子域名根地址（以 .chatgpt.site 结尾）。确保加密已启用。将飞书地址改为 `https://YOUR-RELAY/api/event`。转发端不配置飞书密钥，只转发密文和三项签名头，签名验证和解密由 Site 负责。此路径无需运行 bridge/。
+3. **长连接备用**。仅当前两种方式都无法验证时，再考虑下方主机方案。保存地址失败可能令草稿变成「未配置」，应复核并恢复原方式。切换时保留可回退的旧配置，不让两个接收端争抢事件。
+
+## 5　验收和回退
+
+查看 feishu_get_connection_info.ingress。challenge 代表地址验证，signed_event 代表正常签名事件，webhook 代表经权限筛选的主人消息，bridge 与 mac 是旧接收方式。只转发时，webhook 仍计为 Webhook。只有同时核实真实事件、原生订阅 delivered、飞书 sent 和实际回复，才完成收发验收。错误时先看 invalid_signature、invalid_challenge 和 ingest_failure。禁止为测试向未经授权的群发送消息。
+
+在有授权的聊天中验证「这个」的真实引用、同话题追问、短答清除已读和长任务回执。回复与来源工具有效期三小时，订阅有效期最长 72 小时并由平台续订。去重与有限重试无法代替持久消息队列。回退时恢复原订阅方式和配置，取消 FEISHU_DIRECT_ONLY，再启动已核实的旧接收端。回退 Site 时保留 D1 增量表和原机密。
+
+## 附录　旧接收端的配对和运行
+
+在仅需备用主机的部署中运行 `npm ci --prefix bridge --ignore-scripts`。接收端支持直接将密封包送到 Site 的 /feishu/webhook，网络不通时才用 /api/event。下列示例使用后者。
 
 应用密钥仅保存到一台选定主机和本人的 Sites 机密。运行 pair.cjs 无须有效站点订阅。它需连接飞书才能拿到当前应用的机器人和发送者 open_id。程序不记录聊天正文。首次配对码 15 分钟内有效，保密，只让目标使用者在新机器人私聊发送。切勿从其他应用拷贝 ID。
 
@@ -49,24 +71,7 @@ tools/check.mjs 用假数据在临时目录验证配对、消息过滤、加密�
 
 等待 Connected，按飞书说明保存长连接、订阅消息、发布并通过需要的审核。本人私聊发送当前 PAIR- 开头的完整字符串。成功后生成 bridge/config.json 并退出。若超时，在原设备重跑配对，不复用旧码。若已有 config.json，先核对属于哪一部署，程序拒绝覆盖。使用工具的机器与 NAS 不同，可在自己的私有工作区仅同步这份非密钥配置。回到根目录运行 node tools/configure.mjs 生成 site-values.local.json。再次执行时保留原文件，先核对现有绑定。
 
-## 4　Sites 与个人 Dot
-
-借助 Sites 工具设置下列变量。非敏感项来自 site-values.local.json 和已核实的所有者身份。
-
-| 名称 | 值 |
-|---|---|
-| APP_ID / SENDER_ID / BOT_ID | 分别对应 config.json 的 appId、sender、bot。不可互换 |
-| OWNER_USER_ID | 上一步确认的本人 ChatGPT userId |
-| CALLBACK_ALLOWED_ORIGINS | 核对当前 Dot 事件服务使用的 OpenAI 官方源。模板参考 https://connectors.api.openai.com 。只允许确切 HTTPS origin，不放转发域名、路径、通配符或未知地址 |
-| SITES_IDENTITY_VERIFIED | 确认托管平台保护身份头后设为字符串 true。严禁把该服务裸露部署到信任客户端伪造身份头的主机 |
-| FEISHU_APP_SECRET | 机密。同一个新飞书应用的 App Secret |
-| SUBSCRIPTION_ENCRYPTION_KEY | 机密。每个站点独立生成 32 字节安全随机数并 Base64 编码，直接安全转存，不打印。重启或升级不要重生成 |
-
-采用长连接，本包无需 FEISHU_VERIFY_TOKEN、FEISHU_ENCRYPT_KEY、Sites 个人令牌、OpenAI API Key 或 Slack 凭据。保存后按技能重新部署，检查生效的环境版本。确认临时身份页已移除。经用户明确同意仅将新站点入口设为公开，保留 /setup 登录和 /mcp 本人校验。核对 GET /health 返回 200，未登录 /setup 无身份详情，匿名及携带自造身份头 POST /mcp 不得获得工具访问，无效密文 POST /feishu/webhook 与 /api/event 被拒绝。检查返回类型，HTML 拦截页不算通过。身份边界异常立即恢复私有并停用接入。
-
-安装或连接 Sites 发布时创建的本人私有插件。必要时用 get_site(include_mcp_connection=true) 找当前插件，再通过插件管理工具引导连接。用只读 feishu_get_connection_info 对照应用和用户。按 dot/SETUP.md 经本人确认配置持续回复。实测 /setup 的 subscriptions 为 1，且 feishu_progress、feishu_reply、feishu_read_file 均被发现后再启动。切勿手填平台回调地址或伪造订阅记录。
-
-## 5　启动与验收
+### 运行单实例
 
 在 bridge/ 中执行。NAS 或 Linux 默认单实例，先确认 Docker 服务开机启动，镜像架构匹配，.env 指向本机的受保护文件。不要挂载 Docker socket。
 
@@ -78,21 +83,4 @@ tools/check.mjs 用假数据在临时目录验证配对、消息过滤、加密�
 
 没有本机 Node 可用 docker run --rm -v "$PWD:/app:ro" -w /app node:24-bookworm-slim node test.cjs。Windows 原生依次运行 node test.cjs、./start.ps1 -Mode check、./start.ps1 -Mode run。用 Windows 任务计划程序选择同一用户、完整脚本路径、工作目录 bridge、系统启动时运行、错过后补启动、失败重试、禁止多实例、取消长时运行自动停止。按组织策略使用允许的脚本签名、PowerShell 和用户凭据。不要绕过执行策略。Windows Docker Desktop 如依赖登录，须说明。
 
-1. 核实 subscription_active 和 connected，关闭临时或旧接收程序。用户授权后，仅在主人与新机器人的私聊中发标明测试的消息，例如“连接测试，只回复 OK”。检查 event_202、站点 progress.transport=bridge、delivered、sent、done 与飞书实际回复。不要读取或展示订阅密钥及私聊原文。
-2. 如已授权多轮测试，让机器人询问确认，等 waiting，发第二条标记为测试的确认。核对等待表情被撤、原提问前缀被清理、最终 DONE。不能为测试创建真实 Codex 任务。若授权可做一次服务重启后复测。关掉发起部署的机器时常驻机须继续运行。
-3. 报告成功、失败和未验证项。测试 A/B 的“已收到”仅代表站点开始处理。记录飞书发送时间及站点 received、delivered、started、sent，区分网络和 Dot 等待。该版不承诺即时回复。
-
-## 6　排障、升级和退出
-
-| 现象 | 优先检查 |
-|---|---|
-| 飞书保存长连接失败 | pair.cjs 是否已显示 Connected、应用身份是否正确、飞书域名及 WebSocket 出站是否可用 |
-| config.json 没生成 | 是否已发布接收事件、本人在正确应用私聊发送有效码、是否存在另一接收端 |
-| check 失败 | 先看 /setup。409 常见于订阅缺失。403 检查域名、两端密钥、系统时钟（允许偏差 90 秒）和返回类型。503 检查 FEISHUDOT_SITE 与部署环境。502 查转发超时及网络 |
-| 只有接收表情 | 看 delivered，未送达查 Dot 回调允许源和订阅。已送达但 started 为空，查 Dot 是否排队、自动化权限和工具发现。sent 已有值再查飞书消息与权限 |
-| 不能撤掉 ⭕️ | 检查回读与编辑机器人消息权限、消息编辑时限和 progress.problem；私聊无引用的新消息只清最近一条等待，群内需明确关联原消息并 @ |
-| 重复或丢消息 | 检查同一应用的长连接进程和 Dot 订阅各只有一个。短时故障有有限重试及去重，无离线消息持久队列，不保证补发 |
-
-附件目前限 UTF-8 的 txt、md、csv、json、log、srt、vtt，最大 2 MiB。原消息回复和附件工具有三小时窗口。站点去重记录与进度数据分开保存；进度数据以七天为清理阈值，在后续收件时清理。保持系统时钟准确。注意 Dot 订阅续期、站点和域名状态。Vercel 与 Sites 属串联依赖，不是双活。所有主机都不得同时抢收同一应用的事件。
-
-Docker 用 docker compose stop bridge 暂停，docker compose up -d 恢复。原生 Windows 先停计划任务并结束该接收端。备用主机需要独立授权、使用同一飞书应用和已核对的配对配置，再按第 5 步启动。更新时保留新项目 ID、原数据库、机密与配置；回退仅回退本项目代码，不删除 D1。轮换飞书密钥时同时更新站点与接收端，再复测。彻底停用时先关接收端、取消本人 Dot 订阅，撤销应用权限、收回公开访问并按政策清理数据。删除项目和数据需另行确认。
+保留现有环境和数据库。Docker 可用 docker compose stop bridge 暂停，docker compose up -d 恢复。原生 Windows 先停对应计划任务，再结束对应接收端。不要同时运行多份相同接收端。

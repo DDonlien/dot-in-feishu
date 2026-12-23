@@ -1,3 +1,4 @@
+import {quotedContext,links} from './references';
 import { deliveryKey } from './events/dedup';
 import { Buffer } from 'node:buffer';
 import { api, verifySource } from './feishu';
@@ -55,7 +56,11 @@ function resources(msg:Source):Resource[]{
 }
 export async function readMessage(env:Env,id:string){
  const {msg}=await getSource(env,id);
+ const assets=links(msg.body.content);
+ const reference=msg.parent_id||msg.root_id;
+ const quote=reference&&msg.chat_id?await quotedContext(env,msg.chat_id,reference):undefined;
  return {message_id:id,message_type:msg.msg_type,source_content:parse(msg.body.content),
+  ...(assets.length?{assets}:{}),quoted_message:quote,
   ...(msg.thread_id?{thread_id:msg.thread_id}:{}),
   ...(msg.root_id?{root_id:msg.root_id}:{}),
   ...(msg.parent_id?{parent_id:msg.parent_id}:{})};

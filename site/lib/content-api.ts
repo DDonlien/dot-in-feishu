@@ -1,3 +1,5 @@
+import {readIdentity} from './access';
+import {verifyResource} from './references';
 import {z} from 'zod';
 import {api,verifySource} from './feishu';
 import {authorizedGroup} from './resources';
@@ -13,12 +15,13 @@ const doc='docx/v1/documents', sheets='sheets/v3/spreadsheets', values='sheets/v
 const tasks='task/v2/tasks', base='bitable/v1/apps/'+id+'/tables', records=base+'/'+id+'/records';
 const tabs='im/v1/chats/'+group+'/chat_tabs', page=['page_size','page_token'];
 const rules:Rule[]=[
+ read('task/v2/tasklists/'+id+'/tasks',[...page,'user_id_type','completed']),
  read(doc+'/'+id),read(doc+'/'+id+'/raw_content',['lang']),read(doc+'/'+id+'/blocks',[...page,'document_revision_id']),
  read(doc+'/'+id+'/blocks/'+id+'/children',[...page,'document_revision_id']),
  read(sheets+'/'+id),read(sheets+'/'+id+'/sheets/query'),
  read(values+'/values/[A-Za-z0-9_!:$-]{1,128}',['valueRenderOption','dateTimeRenderOption']),
  read(tasks+'/'+id,['user_id_type']),
- read(base,page),read(records+'/'+id,['user_id_type']),read(records+'/search',[...page,'user_id_type'],'POST'),
+ read(base,page),read(base+'/'+id+'/fields',page),read(base+'/'+id+'/views',page),read(records,[...page,'view_id','user_id_type']),read(records+'/'+id,['user_id_type']),read(records+'/search',[...page,'user_id_type'],'POST'),
  {...read(tabs+'/list_tabs'),group:true},
 ];
 const params=z.record(z.string().regex(/^[a-zA-Z_]{1,40}$/),z.union([z.string().max(512),z.number().finite(),z.boolean()]));
@@ -50,7 +53,9 @@ export async function readContentApi(env:Env,call:Call){
   token=await verifySource(env,call.message_id);
   const source=await env.DB.prepare('SELECT chat_kind FROM progress WHERE id=?')
    .bind(deliveryKey(env,call.message_id,'progress')).first<{chat_kind:string|null}>();
-  if(source?.chat_kind!=='p2p')throw new Failure('content_api_requires_owner_dm');
+  token=await readIdentity(env,token,call.path);
+  if(source?.chat_kind==='group')await verifyResource(env,call.message_id,call.path,token);
+  else if(source?.chat_kind!=='p2p')throw new Failure('source_chat_unavailable');
  }
  const suffix=query.size?'?'+query.toString():'';
  const response=await api(env,call.path+suffix,call.body,token,call.method);

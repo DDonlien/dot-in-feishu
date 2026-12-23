@@ -4,6 +4,7 @@ const e={app_id:cfg.appId,sender:{sender_type:'user',sender_id:{open_id:cfg.send
 assert.equal(parse(e,cfg).text,'test');assert.equal(parse({...e,app_id:'other'},cfg),undefined);
 assert.equal(parse({...e,sender:{sender_type:'user',sender_id:{open_id:'other'}}},cfg),undefined);
 e.message.chat_type='group';assert.equal(parse(e,cfg),undefined);
+assert.equal(parse({...e,message:{...e.message,parent_id:'om_earlier'}},cfg).mentions_bot,false);
 e.message.mentions=[{id:{open_id:cfg.bot}}];assert.equal(parse(e,cfg).mentions_bot,true);
 for(const kind of ['text','post','image','file','audio','media','sticker','share_chat','share_user','interactive','link','merge_forward','future_type']){
  const content=JSON.stringify({image_key:'img_fixture',reference:{opaque:'same'}});
