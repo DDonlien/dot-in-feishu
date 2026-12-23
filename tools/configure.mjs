@@ -6,4 +6,4 @@ assert(/^cli_[a-z0-9]+$/.test(appId)&&[sender,bot].every(s=>/^ou_[a-z0-9]+$/.tes
 assert(/^https:\/\/[a-z0-9.-]+\/(?:api\/event|feishu\/webhook)$/.test(endpoint));
 const vars={APP_ID:appId,SENDER_ID:sender,BOT_ID:bot,CALLBACK_ALLOWED_ORIGINS:'https://connectors.api.openai.com'};
 writeFileSync(new URL('../site-values.local.json',import.meta.url),JSON.stringify(vars,null,2)+'\n',{flag:'wx',mode:0o600});
-console.log('Created non-secret site-values.local.json. Verify the callback origin for your account. Add OWNER_USER_ID, SITES_IDENTITY_VERIFIED and both secrets separately.');
+console.log('Created non-secret site-values.local.json. Verify the callback origin, owner, identity boundary and required Sites secrets in DEPLOY.md.');

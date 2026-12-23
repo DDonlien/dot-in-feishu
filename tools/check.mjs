@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,copyFileSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,copyFileSync,writeFileSync,rmSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createRequire} from 'node:module';
 import {spawnSync} from 'node:child_process';
 import {createHmac,createDecipheriv} from 'node:crypto';
 import relay from '../relay/api/event.js';
+import worker from '../relay/worker/index.mjs';
+import {createRelay} from '../relay/worker/server.mjs';
+import {once} from 'node:events';
+const clientFetch=globalThis.fetch;
 const require=createRequire(import.meta.url);
 const {match}=require('../bridge/pair.cjs');
 const appId='cli_fixture',sender='ou_fixture',bot='ou_testbot',endpoint='https://relay.example/api/event';
@@ -20,24 +24,43 @@ try{
  for(const name of ['tools','feishu'])mkdirSync(join(dir,name));
  for(const name of ['tools/setup.mjs','feishu/scopes.json'])copyFileSync(new URL('../'+name,import.meta.url),join(dir,name));
  writeFileSync(join(dir,'mock-setup.cjs'),`const scopes=require('./feishu/scopes.json').scopes;
+ if(process.argv.includes('cli_limited'))scopes.tenant=[];
  global.fetch=async(url,init)=>{
   const p=new URL(url);
   if(p.origin!=='https://open.feishu.cn')throw Error('bad endpoint');
   if(p.pathname.endsWith('/internal')&&JSON.parse(init.body).app_secret==='fixture-password')return Response.json({code:0,tenant_access_token:'fixture-grant'});
   if(init.headers.Authorization!=='Bearer fixture-grant')throw Error('lost auth');
   if(p.pathname.endsWith('/bot/v3/info'))return Response.json({code:0,bot:{open_id:'ou_botonly'}});
-  if(!p.pathname.endsWith('/applications/cli_fixture')||p.searchParams.get('user_id_type')!=='open_id')throw Error('wrong app');
+  if(!p.pathname.endsWith('/applications/'+process.argv[3])||p.searchParams.get('user_id_type')!=='open_id')throw Error('wrong app');
   return Response.json({code:0,data:{app:{owner:{owner_id:'ou_boundowner'},scopes:Object.entries(scopes).flatMap(([k,list])=>list.map(scope=>({scope,token_types:[k]})))}}});
  };`);
  for(const f of ['bridge.cjs','test.cjs'])copyFileSync(new URL('../bridge/'+f,import.meta.url),join(dir,f));
  writeFileSync(join(dir,'config.json'),JSON.stringify({appId,sender,bot,endpoint}));
  const run=(args,input)=>{const r=spawnSync(process.execPath,args,{cwd:dir,input,encoding:'utf8',env:{SystemRoot:process.env.SystemRoot,Path:process.env.Path}});assert.equal(r.status,0,r.stderr);return r.stdout};
- const setup=run(['-r','./mock-setup.cjs','tools/setup.mjs','--app','cli_fixture','--derive'],'fixture-password');
+ const derive=['-r','./mock-setup.cjs','tools/setup.mjs','--app'];
+ assert.throws(()=>run([...derive,'cli_limited','--derive'],'fixture-password'),/Required scopes missing/);
+ assert(!existsSync(join(dir,'site-values.local.json')));
+ const setup=run([...derive,'cli_fixture','--derive'],'fixture-password');
+ assert.throws(()=>run([...derive,'cli_fixture','--derive'],'fixture-password'),/already exists/);
  const settings=readFileSync(join(dir,'site-values.local.json'),'utf8');
  assert.equal(JSON.parse(settings).SENDER_ID,'ou_boundowner');
  assert.equal(JSON.parse(settings).BOT_ID,'ou_botonly');
  assert(!/fixture-password|fixture-grant/.test(settings+setup));
  console.log('Owner binding and grant inventory OK');
+ writeFileSync(join(dir,'mock-health.cjs'),`global.fetch=async(url,init)=>{
+   const u=new URL(url);
+   if(init.redirect!=='manual')throw Error('Unexpected redirect policy');
+   if(u.href==='https://site.example/health'&&!init.method)return Response.json({service:'FeishuDot',status:'ok'});
+   if(init.method!=='POST'||init.body!=='{}')throw Error('Unexpected request');
+   if(u.href==='https://site.example/mcp')return new Response(null,{status:401});
+   if(['https://site.example/feishu/webhook','https://relay.example/api/event'].includes(u.href))return Response.json({code:403},{status:403});
+   throw Error('Unexpected endpoint');
+ };`);
+ const probe=['-r','./mock-health.cjs','tools/setup.mjs','--site'];
+ assert.match(run([...probe,'https://site.example','--relay',endpoint]),/Encrypted webhook fallback/);
+ assert.throws(()=>run([...probe,'https://site.example','--relay',endpoint+'?target=bad']),/HTTPS forwarding/);
+ assert.throws(()=>run([...probe,'https://site.example/setup']),/HTTPS root only/);
+ console.log('Anonymous Site and relay probes OK (mock)');
  console.log(run(['test.cjs']).trim());
  writeFileSync(join(dir,'mock.cjs'),`global.fetch=async(url,init)=>{if(url!=='https://relay.example/api/event')throw Error();console.log(init.body);return Response.json({code:0})}`);
  const raw=run(['-r','./mock.cjs','bridge.cjs','--check'],'dummy-only').split('\n')[0];
@@ -45,9 +68,9 @@ try{
  process.env.FEISHUDOT_SITE='https://kit.example.chatgpt.site';
  let calls=0;
  globalThis.fetch=async(url,init)=>{
-  assert.equal(url,process.env.FEISHUDOT_SITE+'/feishu/webhook');assert.equal(init.body,raw);
+  assert.equal(url,process.env.FEISHUDOT_SITE+'/feishu/webhook');assert.equal(new TextDecoder().decode(init.body),raw);
   assert(!init.headers.has('authorization'));assert(!init.headers.has('cookie'));
-  const [version,iv,data]=JSON.parse(init.body).encrypt.split('.');
+  const [version,iv,data]=JSON.parse(new TextDecoder().decode(init.body)).encrypt.split('.');
   assert.equal(version,'v1');
   const label='FeishuDot:sealed:1',key=createHmac('sha256','dummy-only').update(label).digest();
   const b=Buffer.from(data,'base64'),c=createDecipheriv('aes-256-gcm',key,Buffer.from(iv,'base64'));
@@ -65,15 +88,36 @@ try{
  const encrypted='{"encrypt": "testEncryptedEvent=="}';
  globalThis.fetch=async(url,init)=>{
   assert.equal(url,process.env.FEISHUDOT_SITE+'/feishu/webhook');
-  assert.equal(init.body,encrypted);
+  assert.equal(new TextDecoder().decode(init.body),encrypted);
   assert.equal(init.headers.get('x-lark-request-timestamp'),'123');
   assert.equal(init.headers.get('x-lark-request-nonce'),'n');
   assert.equal(init.headers.get('x-lark-signature'),'sig');
   assert(!init.headers.has('authorization')&&!init.headers.has('cookie'));
   return Response.json({challenge:'ok'});
  };
- const response=await relay(new Request(endpoint,{method:'POST',headers:{'x-lark-request-timestamp':'123','x-lark-request-nonce':'n','x-lark-signature':'sig',authorization:'test',cookie:'test'},body:encrypted}));
- assert.deepEqual(await response.json(),{challenge:'ok'});
+ const signed=()=>new Request(endpoint,{method:'POST',headers:{'x-lark-request-timestamp':'123','x-lark-request-nonce':'n','x-lark-signature':'sig',authorization:'test',cookie:'test'},body:encrypted});
+ for (const send of [relay, req=>worker.fetch(req,process.env)]) {
+  assert.deepEqual(await (await send(signed())).json(),{challenge:'ok'});
+  assert.equal((await send(new Request(endpoint+'/other',{method:'POST',body:encrypted}))).status,403);
+ }
+ const server=createRelay(process.env.FEISHUDOT_SITE);
+ try {
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  const local='http://127.0.0.1:'+server.address().port+'/api/event';
+  const httpResponse=await clientFetch(local,{method:'POST',headers:signed().headers,body:encrypted});
+  assert.deepEqual(await httpResponse.json(),{challenge:'ok'});
+  assert.equal((await clientFetch(local)).status,403);
+  assert.equal((await clientFetch(local+'/extra',{method:'POST',body:encrypted})).status,403);
+  console.log('Loopback HTTP relay and signature headers OK');
+ } finally {
+  server.close(); server.closeAllConnections();
+ }
+ globalThis.fetch=async()=>Response.redirect('https://example.org/');
+ assert.equal((await post(encrypted)).status,502);
+ assert.equal((await post(JSON.stringify({encrypt:'a'.repeat(300000)}))).status,403);
+ globalThis.fetch=async()=>Response.json({code:0,untrusted:'ignore'});
+ assert.deepEqual(await (await post(encrypted)).json(),{code:0});
  assert.equal((await post('bad input')).status,403);
  assert.equal((await post('{"type":"url_verification","challenge":"plain"}')).status,403);
  console.log('Encrypted webhook, sealed bridge and fixed-destination relay OK');

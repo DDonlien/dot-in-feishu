@@ -1,3 +1,4 @@
+import {eventKeys} from '../runtime/webhook-settings';
 import {createHmac,createHash,createDecipheriv} from 'node:crypto';
 import {decrypt,equal} from '../runtime/crypto';
 import {type Env,boundedText} from '../runtime/config';
@@ -11,23 +12,12 @@ export async function webhook(req:Request,env:Env,ctx?:Pick<ExecutionContext,'wa
    const task=receipt(env,kind).catch(()=>console.error('ingress_metric_unavailable'));
    if(ctx)ctx.waitUntil(task);
  };
- const key=env.FEISHU_ENCRYPT_KEY,token=env.FEISHU_VERIFY_TOKEN;
- if(!key||!token)return reject();
  const now=Date.now();
  try{
   const raw=await boundedText(req,300000);
-  const ts=req.headers.get('x-lark-request-timestamp'),nonce=req.headers.get('x-lark-request-nonce'),signature=req.headers.get('x-lark-signature');
-  const signed=!!(ts&&nonce&&signature&&/^\d{10}$/.test(ts)&&Math.abs(Number(ts)*1000-now)<300000&&equal(createHash('sha256').update(ts+nonce+key+raw).digest('hex'),signature));
   const input=JSON.parse(raw);
-  // Some installations validate the URL before enabling event encryption.
-  // A valid verification token can answer a challenge, never admit a plaintext message.
-  if(input?.type==='url_verification'&&typeof input.challenge==='string'&&typeof input.token==='string'&&equal(input.token,token)){
-   note('challenge');
-   return Response.json({challenge:input.challenge});
-  }
   const encrypt=input?.encrypt;
-  if(typeof encrypt!=='string')return reject();
-  if(encrypt.startsWith('v1.')){
+  if(typeof encrypt==='string'&&encrypt.startsWith('v1.')){
    if(env.FEISHU_DIRECT_ONLY==='true')return reject();
    if(!env.FEISHU_APP_SECRET||!env.OWNER_USER_ID||!env.SENDER_ID)return reject();
    const k=createHmac('sha256',env.FEISHU_APP_SECRET).update('FeishuDot:sealed:1').digest('base64');
@@ -40,6 +30,19 @@ export async function webhook(req:Request,env:Env,ctx?:Pick<ExecutionContext,'wa
    const res=await ingest(env,parsed.data,now,now,'bridge',ctx);
    return res.ok?ok():res;
   }
+  if(typeof encrypt!=='string'&&input?.type!=='url_verification')return reject();
+  const keys=await eventKeys(env);
+  if(!keys)return reject();
+  const {key,token}=keys;
+  const ts=req.headers.get('x-lark-request-timestamp'),nonce=req.headers.get('x-lark-request-nonce'),signature=req.headers.get('x-lark-signature');
+  const signed=!!(ts&&nonce&&signature&&/^\d{10}$/.test(ts)&&Math.abs(Number(ts)*1000-now)<300000&&equal(createHash('sha256').update(ts+nonce+key+raw).digest('hex'),signature));
+  // Some installations validate the URL before enabling event encryption.
+  // A valid verification token can answer a challenge, never admit a plaintext message.
+  if(input?.type==='url_verification'&&typeof input.challenge==='string'&&typeof input.token==='string'&&equal(input.token,token)){
+   note('challenge');
+   return Response.json({challenge:input.challenge});
+  }
+  if(typeof encrypt!=='string')return reject();
   const bytes=Buffer.from(encrypt,'base64');
   const decipher=createDecipheriv('aes-256-cbc',createHash('sha256').update(key).digest(),bytes.subarray(0,16));
   const data=JSON.parse(Buffer.concat([decipher.update(bytes.subarray(16)),decipher.final()]).toString());

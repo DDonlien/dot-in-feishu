@@ -2,10 +2,16 @@
 // This command cannot grant permissions or send a real user message.
 import {parseArgs} from 'node:util';
 import {readFile,writeFile} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const {values}=parseArgs({options:{app:{type:'string'},derive:{type:'boolean'},site:{type:'string'},relay:{type:'string'},refresh:{type:'boolean'},verify:{type:'boolean'},build:{type:'boolean'}}});
 const file=new URL('../feishu/scopes.json',import.meta.url);
+const root=new URL('../',import.meta.url),site=new URL('site/',root);
+if(values.verify||values.build){
+ const dependencies=['bridge/node_modules/@larksuiteoapi/node-sdk/package.json','site/node_modules/typescript/bin/tsc','site/node_modules/vitest/vitest.mjs'];
+ if(dependencies.some(path=>!existsSync(new URL(path,root))))throw Error('Missing local dependencies. Run node tools/init.mjs from the repository root.');
+}
 const manifest=JSON.parse(await readFile(file,'utf8'));
 const domains='application approval apps attendance base calendar contact docs drive im mail markdown mindnotes minutes note okr sheets slides task vc wiki'.split(' ');
 const required={
@@ -42,6 +48,8 @@ if(values.app){
 }
 if(values.derive){
  if(!values.app||process.stdin.isTTY)throw Error('Provide --app and a protected pipe with the App Secret. Never paste credentials in arguments or chat.');
+ const output=new URL('../site-values.local.json',import.meta.url);
+ if(existsSync(output))throw Error('site-values.local.json already exists. Verify the existing binding before continuing.');
  const chunks=[];
  let bytes=0;
  for await(const part of process.stdin){bytes+=part.length;if(bytes>1024)throw Error('Invalid input length');chunks.push(part)}
@@ -64,11 +72,11 @@ if(values.derive){
  for(const kind of ['tenant','user']){
   const enabled=new Set((app.scopes||[]).filter(s=>s.token_types?.includes(kind)).map(s=>s.scope));
   const absent=manifest.scopes[kind].filter(s=>!enabled.has(s));
-  console.log(kind,'enabled',enabled.size,'missing from template',absent.length);
+  console.log(kind,'enabled',enabled.size,'template scopes not enabled',absent.length);
   const critical=required[kind].filter(s=>!enabled.has(s));
   if(critical.length){console.warn('Missing',critical.join(', '));process.exitCode=1}
  }
- const output=new URL('../site-values.local.json',import.meta.url);
+ if(process.exitCode)throw Error('Required scopes missing. Check the published application version and retry. No settings written.');
  await writeFile(output,JSON.stringify({APP_ID:values.app,SENDER_ID:sender,BOT_ID:bot,CALLBACK_ALLOWED_ORIGINS:'https://connectors.api.openai.com'},null,2)+'\n',{flag:'wx',mode:0o600});
  console.log('Prepared app-owner settings. Match this app owner to the intended user before deployment. No secrets written.');
 }
@@ -86,20 +94,19 @@ if(values.site){
   // Sites may deny unauthenticated MCP calls at its edge before they reach the Worker.
   if(path==='/mcp'){
    if(![401,403].includes(res.status))process.exitCode=1;
-  }else if(status!==res.status||!json||(path==='/health'&&data?.service!=='FeishuDot'))process.exitCode=1;
+  }else if(status!==res.status||!json||(path==='/health'&&(data?.service!=='FeishuDot'||data?.status!=='ok')))process.exitCode=1;
  }
  console.log('The Feishu server must independently verify the challenge and deliver a real event.');
 }
 if(values.relay){
  const u=new URL(values.relay);
- if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||u.pathname!=='/api/event')throw Error('Expected the HTTPS forwarding endpoint');
+ if(u.protocol!=='https:'||u.username||u.password||u.search||u.hash||!/^\/api\/[a-z0-9_-]{1,64}$/.test(u.pathname))throw Error('Expected the HTTPS forwarding endpoint');
  const response=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}',redirect:'manual',signal:AbortSignal.timeout(5000)});
  if(response.status!==403||!response.headers.get('Content-Type')?.includes('application/json'))throw Error('Forwarder must reject empty requests as JSON');
  console.log('Encrypted webhook fallback →',u.href);
 }
 if(values.verify||values.build){
  const run=(args,cwd)=>{const r=spawnSync(process.execPath,args,{cwd,stdio:'inherit'});if(r.error)throw r.error;if(r.status!==0)process.exit(r.status||1)};
- const root=new URL('../',import.meta.url),site=new URL('site/',root);
  run(['tools/check.mjs'],root);
  run(['node_modules/typescript/bin/tsc','--noEmit'],site);
  run(['node_modules/vitest/vitest.mjs','run'],site);

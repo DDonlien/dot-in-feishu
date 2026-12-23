@@ -1,3 +1,4 @@
+import {webhookSettings} from './webhook-settings';
 import {webhook} from '../events/webhook';
 import {handleMcp} from '../mcp/server';
 import {receive} from '../events/delivery';
@@ -25,6 +26,7 @@ async function connect(req:Request,env:Env){
 }
 export async function route(req:Request,env:Env,ctx?:Pick<ExecutionContext,'waitUntil'>):Promise<Response|null>{
  const path=new URL(req.url).pathname;
+ if(path==='/setup/webhook')return webhookSettings(req,env).catch(()=>new Response(null,{status:400}));
  if(path==='/connect')return connect(req,env);
  if(path==='/health')return Response.json({service:'FeishuDot',status:'ok'});
  if(!['/mcp','/feishu/events','/feishu/webhook'].includes(path))return null;

@@ -689,3 +689,31 @@ it('looks up groups, assignees and display names without sending, then uses an e
  await tool('feishu_send_dm',dm);
  expect(sends).toHaveLength(2);expect(sends[0]).toBe(sends[1]);
 });
+
+it('allows only the signed-in owner to install an encrypted webhook pair for this app',async()=>{
+ const origin='https://example.invalid';
+ const token='fake-token-12345',key='fake-encrypt-12345';
+ let proof='',expires='';
+ const settings=async(user:string,post=false,sig=proof)=>route(new Request(origin+'/setup/webhook',{
+  method:post?'POST':'GET',headers:{'oai-authenticated-user-id':user},
+  body:post?new URLSearchParams({proof:sig,expires,app_id:'fixture',encrypt_key:key,verification_token:token}):undefined,
+ }),env);
+ expect((await settings(''))?.status).toBe(303);
+ const form=await (await settings('owner'))!.text();
+ proof=form.match(/name="proof" value="([a-f0-9]+)"/)![1];
+ expires=form.match(/name="expires" value="(\d+)"/)![1];
+ expect((await settings('other',true))?.status).toBe(403);
+ expect((await settings('owner',true,''))?.status).toBe(403);
+ expect((await settings('owner',true))?.status).toBe(303);
+ const html=await (await settings('owner'))!.text();
+ expect(html).toContain('已加密保存');
+ const stored=JSON.stringify(db.prepare('SELECT * FROM dot_grants').all());
+ for(const secret of [key,token])expect(html+stored).not.toContain(secret);
+ const verify=async(value:string)=>route(new Request(origin+'/feishu/webhook',{method:'POST',
+   body:JSON.stringify({type:'url_verification',challenge:'hello',token:value})}),env);
+ expect((await verify('wrong'))?.status).toBe(403);
+ expect(await (await verify(token))!.json()).toEqual({challenge:'hello'});
+ env.FEISHU_ENCRYPT_KEY=key;
+ expect((await verify(token))?.status).toBe(403);
+ expect((await settings('owner',true))?.status).toBe(409);
+});

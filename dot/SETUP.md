@@ -1,6 +1,6 @@
-# 配置已有 Dot
+# 连接本人的 Dot
 
-在本人 Dot 的私密会话连接目标站点插件。可直接使用下列指令。
+在已发布的 Sites 项目中安装该项目的私人 MCP 插件，用站点所有者账号在 Dot 私密会话启用。核对目标 Site 和插件来源，确认工具列表含 `feishu_get_connection_info`、`feishu_reply`、`feishu_read_shared`，事件列表含 `feishu.message.created`。缺少原生事件能力时记录阻断。可将下面的指令交给 Dot。
 
 > 核对 FeishuDot 的 feishu_get_connection_info 和本人身份。为此插件使用一条原生 feishu.message.created 订阅，参数为 `{"conversation_id":"*"}`。已有则复用并核对续订，不另建订阅，不轮询。保留其他插件和任务。按 use-feishudot 技能处理私聊、群内点名及已确认话题的追问。先完成配置，不发测试消息。
 >
@@ -8,6 +8,13 @@
 >
 > 短答用 feishu_reply，省略 outcome。长任务实际开始后再标 running，进度回执可标 thinking 或 codex。任务完成时用 done，失败用 failed，只有确需本人操作时用 waiting。结果含 error 或 ok=false 时先处理错误。任务分支用 feishu_create_topic。独立发送或定时投递需明确目标、内容和授权，同一时次使用稳定 request_id，结果不明时查历史避免重复。订阅本身不会新建定时任务。
 
+在本人登录的站点打开 `/setup`，比对 `app_id`、`bot_id`、`sender_id`。有效 `subscriptions` 应为 1。为 0 时核对插件连接、回调源、订阅验证及续期，超过 1 时先核对归属，避免重复投递。订阅最长 72 小时，复查平台续订。回调 URL 和密钥由订阅平台交付，不要发到飞书。核对[完整工具说明](../site/plugin/skills/use-feishudot/SKILL.md)。
+
 使用 feishu_get_conversation、feishu_list_members 和 feishu_get_user 查询会话、成员和执行人。表内出现人名不代表可以联系该人。明确授权后，feishu_send_dm 可按同一应用下的 open_id 发送私信并返回 conversation_id。不要为了查询会话而发送占位消息。
 
-用 /setup 确认有效订阅一条。按 [完整工具说明](../site/plugin/skills/use-feishudot/SKILL.md) 核对工具发现。个人授权只在私密会话中管理，首次访问 /connect 需以站点主人身份登录并在飞书确认。后续主人消息或私密会话里的 finish 可完成兑换。status 中 remaining 显示尚未授权的数量。继续访问同一入口可依次获取后续批次，已经授权的批次独立保存。disconnect 删除本站保存的个人授权，飞书侧撤销另行处理。
+## 本人 OAuth
+
+1. 机器人已能读取的共享资源无需个人授权。在私密会话调用 `feishu_user_authorize`，参数为 `{"action":"status"}`，对照 `enabled.user`、`granted_scopes` 和 `remaining`。开始授权会请求全部尚未授予的已开通用户权限，先核对范围。
+2. 站点主人访问 `/connect`，在飞书使用与 `SENDER_ID` 对应的本人账号确认。采用设备授权，不把飞书事件地址当作 OAuth 重定向地址。若提示 `use_private_dot_authorization`，在私人 Dot 里用 `{"action":"start"}` 获取本人专用入口和验证码，禁止转发。
+3. 确认后在私人 Dot 里执行 `{"action":"finish"}` 或由下条本人消息完成兑换。再用 `status` 检查 `connected`、`renewable`、授权项和剩余数量。超出飞书单次上限会分批，每批分别同意和保存。遇到 `wrong_feishu_user` 先核对组织和账号。
+4. `{"action":"disconnect"}` 删除本站保存的个人授权，飞书侧需另行撤销。返回[部署验收](../DEPLOY.md)。
