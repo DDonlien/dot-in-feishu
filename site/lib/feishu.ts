@@ -87,13 +87,16 @@ export async function reply(env:Env,id:string,text:string,outcome?:'done'|'waiti
 export async function attachment(env:Env,id:string,offset:number){
  const token=await verifySource(env,id);
  const msg=(await api(env,'im/v1/messages/'+id,undefined,token)).data?.items?.[0];
- if(msg?.message_id!==id||msg.msg_type!=='file'||msg.sender?.id!==env.SENDER_ID)throw new Failure('not_owner_file');
+ if(msg?.message_id!==id||msg.msg_type!=='file'||msg.sender?.id!==env.SENDER_ID||msg.sender?.sender_type!=='user'||msg.deleted||msg.recalled)throw new Failure('not_owner_file');
+ const row=await env.DB.prepare('SELECT scope FROM progress WHERE id=?').bind(deliveryKey(env,id,'progress')).first<{scope:string}>();
+ if(!msg.chat_id||row?.scope!==deliveryKey(env,msg.chat_id,'chat'))throw new Failure('source_chat_mismatch');
  const {file_key,file_name}=JSON.parse(msg.body.content);
- if(!/^[A-Za-z0-9_-]+$/.test(file_key)||!/[.](txt|md|csv|json|log|srt|vtt)$/i.test(file_name))throw new Failure('unsupported_file');
+ if(typeof file_key!=='string'||typeof file_name!=='string'||!/^[A-Za-z0-9_-]{1,256}$/.test(file_key)||!/[.](txt|md|csv|json|log|srt|vtt)$/i.test(file_name))throw new Failure('unsupported_file');
  const r=await fetch('https://open.feishu.cn/open-apis/im/v1/messages/'+id+'/resources/'+file_key+'?type=file',{headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(12000)});
  if(!r.ok)throw new Failure('download_failed');
- const body=await boundedText(r,2097152);
- if(offset>body.length)throw new Failure('invalid_offset');
+ const body=await boundedText(r,2097152).catch(()=>{throw new Failure('use_binary_download')});
+ if(body.includes('\0'))throw new Failure('use_binary_download');
+ if(offset>body.length||/[\uDC00-\uDFFF]/.test(body.charAt(offset)))throw new Failure('invalid_offset');
  let end=Math.min(offset+8000,body.length);
  if(/[\uDC00-\uDFFF]/.test(body.charAt(end)))end--;
  return {file_name,text:body.slice(offset,end),next_offset:end<body.length?end:null,complete:end===body.length};

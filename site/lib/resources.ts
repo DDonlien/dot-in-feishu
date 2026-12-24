@@ -12,10 +12,10 @@ type Source={message_id:string,msg_type:string,chat_id?:string,body:{content:str
 const record=(value:unknown):Record<string,unknown>|undefined=>
  value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
 
-async function getSource(env:Env,id:string){
+export async function getSource(env:Env,id:string){
  const token=await verifySource(env,id);
  const msg=(await api(env,'im/v1/messages/'+id,undefined,token)).data?.items?.[0];
- if(msg?.message_id!==id||msg.sender?.id!==env.SENDER_ID||
+ if(msg?.message_id!==id||msg.deleted||msg.recalled||msg.sender?.id!==env.SENDER_ID||
   msg.sender?.sender_type!=='user'||typeof msg.msg_type!=='string'||typeof msg.body?.content!=='string'){
   throw new Failure('not_owner_message');
  }
@@ -24,7 +24,7 @@ async function getSource(env:Env,id:string){
 function parse(raw:string):unknown{
  try{return JSON.parse(raw)}catch{return raw}
 }
-function resources(msg:Source):Resource[]{
+export function resources(msg:Source):Resource[]{
  const raw=parse(msg.body.content),body=record(raw);
  if(!body)throw new Failure('malformed_message_content');
  const list:Resource[]=[];
@@ -85,7 +85,7 @@ async function readBytes(response:Response){
  if(!size)throw new Failure('empty_resource');
  return Buffer.concat(chunks,size);
 }
-function imageType(bytes:Buffer):string|undefined{
+export function imageType(bytes:Buffer):string|undefined{
  if(bytes.length<12)return;
  if(bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return 'image/png';
  if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return 'image/jpeg';

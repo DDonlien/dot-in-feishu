@@ -49,3 +49,12 @@ export const grants = sqliteTable('dot_grants', {
 export const ingress = sqliteTable('dot_ingress', {
   kind:text('kind').primaryKey(), seen:integer('seen').notNull(), total:integer('total').notNull(),
 });
+
+// Opaque owner/source bindings, encrypted metadata and short-lived binary parts.
+export const mediaJobs=sqliteTable('media_jobs',{
+ id:text('id').primaryKey(),scope:text('scope').notNull(),state:text('state').notNull(),
+ meta:text('meta').notNull(),size:integer('size').notNull(),expires:integer('expires').notNull(),
+},t=>[index('media_jobs_expiry').on(t.expires)]);
+export const mediaParts=sqliteTable('media_parts',{
+ id:text('id').primaryKey(),job:text('job').notNull(),body:text('body').notNull(),expires:integer('expires').notNull(),
+},t=>[index('media_parts_job').on(t.job),index('media_parts_expiry').on(t.expires)]);

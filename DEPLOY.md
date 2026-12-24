@@ -47,7 +47,7 @@ try {
 ## 3. 部署 Sites
 
 1. 在主人账号创建独立的 Sites 源码项目。将 [site/](site/) **目录内容**放在目标项目根目录，含隐藏文件和 `plugin/`。保留目标项目自己的 Git、项目标识和托管配置。合并 [hosting.json](site/.openai/hosting.json) 的 `d1: "DB"`、`r2: null` 和 `mcp` 能力。排除依赖、缓存、构建输出、本地配置和其他项目绑定。
-2. 在目标项目使用 Sites 的数据库迁移流程，按编号应用 [0000 至 0010](site/drizzle/) 的 SQL，旧库只补未执行项。核对 `DB` 指向目标 D1，并确认 `subscriptions`、`progress`、`dot_ingress`、`dot_routes`、`dot_grants` 存在。
+2. 在目标项目使用 Sites 的数据库迁移流程，按编号应用 [0000 至 0011](site/drizzle/) 的 SQL，旧库只补未执行项。核对 `DB` 指向目标 D1，并确认 `subscriptions`、`progress`、`dot_ingress`、`dot_routes`、`dot_grants`、`media_jobs`、`media_parts` 存在。
 3. 在 Sites 配置下表。机密通过平台密钥管理器或受保护的输入流传递，禁止写入源码、命令参数、聊天或日志。
 
 | 类型 | 名称 | 值与检查 |
