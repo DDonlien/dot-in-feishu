@@ -1,4 +1,5 @@
 import {remember} from './routing';
+import {questionSource,groupText} from './group-question';
 import {api,target} from './feishu';
 import {scopedSource} from './resources';
 import {deliveryKey} from './events/dedup';
@@ -101,7 +102,10 @@ export async function createTopic(env:Env,sourceId:string,title:string,body:stri
  }
 }
 export async function context(env:Env,id:string,requested:'auto'|'chat'|'thread',limit:number,cursor?:string){
- const {chat,token,msg,chatKind}=await scopedSource(env,id);
+ const source=await scopedSource(env,id).catch(e=>{if(e instanceof Failure&&e.category==='not_received_or_expired')return questionSource(env,id);throw e});
+ const {chat,token,msg,chatKind}=source;
+ const question='question' in source;
+ if(question)limit=Math.min(limit,20);
  const native=msg.thread_id;
  const scope=requested==='auto'?(isThread(native)?'thread':'chat'):requested;
  if(scope==='thread'&&!isThread(native))throw new Failure('source_has_no_verified_thread');
@@ -126,9 +130,9 @@ export async function context(env:Env,id:string,requested:'auto'|'chat'|'thread'
   if(scope==='thread'&&row.thread_id&&row.thread_id!==native&&row.message_id!==msg.root_id)
    throw new Failure('context_wrong_source_thread');
   const sender=row.sender;
-  const raw=typeof row.body?.content==='string'&&!row.deleted?row.body.content:null;
+  const raw=question?groupText(row):typeof row.body?.content==='string'&&!row.deleted?row.body.content:null;
   const bytes=raw===null?0:Buffer.byteLength(JSON.stringify(raw));
-  const omitted=bytes>8000||bytes>budget;
+  const omitted=(question&&raw===null)||bytes>8000||bytes>budget;
   if(!omitted)budget-=bytes;
   messages.push({message_id:row.message_id,message_type:row.msg_type,created_at:row.create_time,
    thread_id:row.thread_id,parent_id:row.parent_id,root_id:row.root_id,deleted:row.deleted===true,

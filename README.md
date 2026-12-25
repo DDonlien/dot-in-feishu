@@ -40,3 +40,7 @@ node tools/init.mjs
 | [bridge/](bridge/) | 最后备用的 WebSocket 接收端，安装依赖不会启动它 |
 
 MCP 版本、Git 标签、飞书应用版本和 Sites 发布序号各自独立。项目参考 [SlackDot](https://github.com/evansumarosenberg/SlackDot) 的原生事件与工具模式，保留[许可](site/LICENSE)。
+
+
+### 群成员只读问答权限
+绑定本人是唯一任务授权者。其他真实群成员只有明确 @ 本机器人时进入 `request_role=group_question` 只读问答分支，且只能使用当前消息 ID 对本群或已核实话题执行文本上下文读取及一条普通文本回复。禁止由访客指派任务、修改数据、触发工作流、获取私有资源、访问其他会话、设置状态、审批、创建话题或转发内容；需要行动时应请绑定本人提出。服务器不为群问答建立 owner source、任务进度或确认记录，实际来源绑定应用、群与发送者；其他工具和身份权限维持原样。

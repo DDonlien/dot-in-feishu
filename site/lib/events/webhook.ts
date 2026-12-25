@@ -3,6 +3,7 @@ import {createHmac,createHash,createDecipheriv} from 'node:crypto';
 import {decrypt,equal} from '../runtime/crypto';
 import {type Env,boundedText} from '../runtime/config';
 import {payload} from '../feishu';
+import {role} from '../group-question';
 import {receipt} from '../routing';
 import {count,ingest} from './delivery';
 
@@ -26,7 +27,7 @@ export async function webhook(req:Request,env:Env,ctx?:Pick<ExecutionContext,'wa
    const ok=()=>Response.json({code:0});
    if(packet.body==='check')return await count(env)>0?ok():new Response(null,{status:409});
    const parsed=payload.safeParse(packet.body);
-   if(!parsed.success||parsed.data.sender_id!==env.SENDER_ID)return reject();
+   if(!parsed.success||!role(env,parsed.data))return reject();
    const res=await ingest(env,parsed.data,now,now,'bridge',ctx);
    return res.ok?ok():res;
   }
@@ -57,7 +58,8 @@ export async function webhook(req:Request,env:Env,ctx?:Pick<ExecutionContext,'wa
   const ack=()=>Response.json({code:0});
   if(h.event_type!=='im.message.receive_v1')return ack();
   const {message:m,sender}=data.event;
-  if(sender.sender_type!=='user'||sender.sender_id?.open_id!==env.SENDER_ID)return ack();
+  const actor=sender?.sender_id?.open_id;
+  if(!m||typeof m!=='object'||sender?.sender_type!=='user'||typeof actor!=='string'||!actor)return ack();
   const mentions_bot=!!m.mentions?.some((x:{id?:{open_id?:string}})=>x.id?.open_id===env.BOT_ID);
   if(m.chat_type!=='p2p'&&m.chat_type!=='group')return ack();
   const rawContent=typeof m.content==='string'?m.content:'';
@@ -66,9 +68,9 @@ export async function webhook(req:Request,env:Env,ctx?:Pick<ExecutionContext,'wa
   if(retain)try{content=JSON.parse(rawContent)}catch{/* still deliver metadata and the original string */}
   const preview=m.message_type==='post'?rawContent:m.message_type==='file'?content?.file_name:m.message_type==='text'?content?.text:undefined;
   const text=retain&&typeof preview==='string'&&preview.length<=24000&&Buffer.byteLength(JSON.stringify(preview))<=48000?preview:'['+m.message_type+']';
-  const p=payload.safeParse({message_id:m.message_id,conversation_id:m.chat_id,chat_type:m.chat_type,sender_id:env.SENDER_ID,text,message_type:m.message_type,
+  const p=payload.safeParse({message_id:m.message_id,conversation_id:m.chat_id,chat_type:m.chat_type,sender_id:actor,text,message_type:m.message_type,
    source_content:retain?rawContent:undefined,content_omitted:!retain,thread_id:m.thread_id||null,parent_id:m.parent_id||null,root_id:m.root_id||null,mentions_bot});
-  if(!p.success)return ack();
+  if(!p.success||!role(env,p.data))return ack();
   const created=Number(m.create_time)||now;
   if(created<now-3*3600000||created>now+300000)return ack();
   const job=ingest(env,p.data,now,created,'webhook').then(r=>{if(r.status>=400&&r.status!==403)note('ingest_failure')}).catch(()=>note('ingest_failure'));

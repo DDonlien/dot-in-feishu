@@ -6,6 +6,7 @@ assert.equal(parse({...e,sender:{sender_type:'user',sender_id:{open_id:'other'}}
 e.message.chat_type='group';assert.equal(parse(e,cfg),undefined);
 assert.equal(parse({...e,message:{...e.message,parent_id:'om_earlier'}},cfg).mentions_bot,false);
 e.message.mentions=[{id:{open_id:cfg.bot}}];assert.equal(parse(e,cfg).mentions_bot,true);
+const guest={...e,sender:{sender_type:'user',sender_id:{open_id:'ou_guestfixture'}}};assert.equal(parse(guest,cfg).sender_id,'ou_guestfixture');assert.equal(parse({...guest,message:{...e.message,mentions:[]}},cfg),undefined);assert.equal(parse({...guest,message:{...e.message,chat_type:'p2p'}},cfg),undefined);
 for(const kind of ['text','post','image','file','audio','media','sticker','share_chat','share_user','interactive','link','merge_forward','future_type']){
  const content=JSON.stringify({image_key:'img_fixture',reference:{opaque:'same'}});
  const packet=parse({...e,message:{...e.message,message_type:kind,content,thread_id:'omt_fixture'}},cfg);
