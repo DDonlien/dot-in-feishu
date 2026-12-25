@@ -14,9 +14,9 @@
 
 ## 本人 OAuth
 
-1. 机器人已能读取的共享资源无需个人授权。在私密会话调用 `feishu_user_authorize`，参数为 `{"action":"status"}`，对照 `enabled.user`、`granted_scopes` 和 `remaining`。开始授权会请求全部尚未授予的已开通用户权限，先核对范围。
-2. 站点主人访问 `/connect`，在飞书使用与 `SENDER_ID` 对应的本人账号确认。采用设备授权，不把飞书事件地址当作 OAuth 重定向地址。若提示 `use_private_dot_authorization`，在私人 Dot 里用 `{"action":"start"}` 获取本人专用入口和验证码，禁止转发。
-3. 确认后在私人 Dot 里执行 `{"action":"finish"}` 或由下条本人消息完成兑换。再用 `status` 检查 `connected`、`renewable`、授权项和剩余数量。超出飞书单次上限会分批，每批分别同意和保存。遇到 `wrong_feishu_user` 先核对组织和账号。
+1. 机器人已能读取的共享资源无需个人授权。在私密会话调用 `feishu_user_authorize`，参数为 `{"action":"status"}`，对照 `enabled.user`、`granted_scopes` 和 `remaining`。先与本人核对这次操作需要的权限、应用和资源范围，按需选择最小集合。
+2. 本人确认后在私人 Dot 中用 `{"action":"start","scopes":["search:message"]}` 发起设备授权，示例只供搜索消息。需要后台续期时再单独征得本人同意并显式加入 `offline_access`。本人打开返回的飞书入口，核对组织和账号后自行同意。站点 `/connect` 仅继续待处理申请。不要转发链接或验证码。
+3. 确认后在私人 Dot 里执行 `{"action":"finish"}` （普通消息或资料读取不会自动兑换；显式发起下一批可结算前一批）。再用 `status` 检查 `connected`、`renewable`、授权项和剩余数量。超出飞书单次上限会分批，每批分别同意和保存。遇到 `wrong_feishu_user` 先核对组织和账号。
 4. `{"action":"disconnect"}` 删除本站保存的个人授权，飞书侧需另行撤销。返回[部署验收](../DEPLOY.md)。
 
 

@@ -8,6 +8,7 @@ import {role,trackQuestion,questionSource} from '../lib/group-question';
 import {reply,verifySource} from '../lib/feishu';
 import {context,createTopic} from '../lib/topics';
 import {getSource} from '../lib/resources';
+import {run} from '../lib/capabilities/dispatch';
 import {encrypt} from '../lib/runtime/crypto';
 import {deliveryKey} from '../lib/events/dedup';
 import type {Env} from '../lib/runtime/config';
@@ -59,4 +60,13 @@ it('accepts only real signed human group mentions and emits server-computed role
  expect((await webhook(input('group',true,'user',false),env)).status).toBe(403);
  for(const q of [input('p2p',true),input('group',false),input('group',true,'app')])expect((await webhook(q,env)).status).toBe(200);
  expect(events).toHaveLength(0);expect((await webhook(input('group',true),env)).status).toBe(200);expect(events).toHaveLength(1);expect(events[0]).toMatchObject({request_role:'group_question',sender_id:guest.sender_id,conversation_id:guest.conversation_id});
+});
+
+it('cannot use a guest message to authorize advanced operation reads or approval preparation',async()=>{
+ await trackQuestion(env,guest,Date.now());
+ const fetch=vi.fn(async()=>{throw Error('guest must not query Feishu capability APIs')});vi.stubGlobal('fetch',fetch);
+ const source={message_id:guest.message_id,conversation_id:guest.conversation_id};
+ await expect(run(env,{...source,operation:'bitable.app.table.field.list',ids:{app_token:'base_fixture',table_id:'table_fixture'},query:{}},'read')).rejects.toThrow('not_received_or_expired');
+ await expect(run(env,{...source,operation:'base.app.create',body:{name:'fixture'}},'prepare')).rejects.toThrow('not_received_or_expired');
+ expect(fetch).not.toHaveBeenCalled();
 });

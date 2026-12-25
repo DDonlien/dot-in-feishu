@@ -28,6 +28,12 @@ node tools/init.mjs
 
 [附件收发与验证](docs/media.md)介绍图片、视频、语音、压缩包及其他普通文件的原消息回复方式和限制。
 
+同一可信主机需要运行多套独立接收端时，见[多用户隔离 Compose](docs/compose-users.md)。每人独占飞书应用、Site、订阅及容器。
+
+## 受限操作与权限核验
+
+见[操作指南及上线检查](docs/capabilities.md)和[逐项覆盖矩阵](docs/capabilities-matrix.md)。权限清单用于核对已发布范围，新增能力需要独立审查。
+
 ## 代码与配置
 
 | 目录 | 用途 |

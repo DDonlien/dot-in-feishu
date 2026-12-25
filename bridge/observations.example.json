@@ -1,0 +1,6 @@
+{
+  "observationTenant": "fixtureTenant",
+  "observations": [
+    {"event":"drive.file.edit_v1","resource_id":"res_fixture"}
+  ]
+}

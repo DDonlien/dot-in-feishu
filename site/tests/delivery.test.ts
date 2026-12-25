@@ -107,3 +107,33 @@ it('responds to verified plaintext challenge only and always returns JSON for ma
   expect(await rejected.json()).toMatchObject({code:403});
  }
 });
+
+import {authorizeUser} from '../lib/access';
+it('keeps an approved OAuth challenge intact when the owner sends done, so explicit finish reports the actual rejection',async()=>{
+ vi.useFakeTimers({toFake:['Date']});
+ let exchanges=0;
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return Response.json({code:0,tenant_access_token:'fake',expire:7200});
+  if(url.includes('/application/v6/'))return Response.json({code:0,data:{app:{scopes:[{scope:'vc:note:read',token_types:['user']}]}}});
+  if(url.includes('/device_authorization'))return Response.json({device_code:'fixture-code',verification_uri_complete:'https://accounts.feishu.cn/device',interval:5,expires_in:600});
+  if(url.includes('/oauth/v3/token')){exchanges++;return Response.json({access_token:'fixture',expires_in:7200,scope:'vc:note:read unapproved:scope'});}
+  if(url.includes('/authen/v1/user_info'))return Response.json({code:0,data:{open_id:'owner'}});
+  if(url.includes('reactions'))return Response.json({code:0,data:{reaction_id:'fixture'}});
+  if(url==='https://example.org/callback')return Response.json({});
+  throw Error('unexpected test call');
+ });
+ try{
+  env.FEISHU_DIRECT_ONLY='false';
+  expect(await authorizeUser(env,'start',['vc:note:read'])).toMatchObject({requested:1});
+  vi.setSystemTime(Date.now()+6000);
+  const jobs:Promise<unknown>[]=[];
+  const r=await receive(req({...msg,message_id:'om_oauth_done',text:'done'}),env,{waitUntil(p){jobs.push(p)}});
+  expect(r.status).toBe(202);
+  await Promise.all(jobs);
+  expect(exchanges).toBe(0);
+  expect(await authorizeUser(env,'status')).toMatchObject({connected:false,pending:true});
+  await expect(authorizeUser(env,'finish')).rejects.toMatchObject({category:'unrequested_oauth_grant'});
+  expect(exchanges).toBe(1);
+  expect(await authorizeUser(env,'status')).toMatchObject({connected:false,pending:false});
+ }finally{vi.unstubAllGlobals();vi.useRealTimers();}
+});

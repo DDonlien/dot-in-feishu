@@ -192,6 +192,12 @@ export async function beginDownload(env:Env,i:z.infer<typeof downloadArgs>){
  const type=item.kind==='image'?'image':'file';
  const response=await fetch('https://open.feishu.cn/open-apis/im/v1/messages/'+i.message_id+'/resources/'+encodeURIComponent(item.key)+'?type='+type,
   {headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(60000)});
+ return stageResponse(env,i,response,item.kind,JSON.parse(msg.body.content)?.file_name);
+}
+
+// Only call with a response fetched by the authenticated, fixed-route service.
+export async function stageResponse(env:Env,i:Source,response:Response,kind:string='file',suggested?:unknown){
+ const item={kind};
  const declared=Number(response.headers.get('content-length')||0);
  const mime=response.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()||'application/octet-stream';
  if(!response.ok||!response.body||!Number.isSafeInteger(declared)||declared<0||declared>MAX_GET||(!response.headers.has('content-disposition')&&/json|html/.test(mime))){
@@ -231,7 +237,7 @@ export async function beginDownload(env:Env,i:z.infer<typeof downloadArgs>){
   }
   if(!size||declared>0&&size!==declared)fail('invalid_resource_size');
   if(used)await flush();
-  const filename=name.safeParse(JSON.parse(msg.body.content)?.file_name);
+  const filename=name.safeParse(suggested);
   const meta={size,sha256:digest.digest('hex'),kind:item.kind,mime:detected||'application/octet-stream',
    ...(filename.success&&item.kind==='file'?{filename:filename.data}:{})};
   await env.DB.prepare("UPDATE media_jobs SET state='ready',meta=?,size=? WHERE id=?").bind(await seal(env,id,JSON.stringify(meta)),size,id).run();
@@ -258,4 +264,28 @@ export async function closeTransfer(env:Env,i:Session){
  if(!removed)fail('not_cancellable');
  await purge(env,r.id);
  return {closed:true};
+}
+
+// Reuse the private upload spool without calling the IM send path.
+export async function stagedFile(env:Env,i:Session&{sha256:string}){
+ const r=await job(env,i);
+ if(r.state!=='pending'||r.size<1||r.size>MAX_FILE)fail('invalid_cloud_upload');
+ const meta=uploadArgs.parse(JSON.parse(await open(env,r.id,r.meta)));
+ if(scope(env,meta)!==r.scope||meta.size!==r.size||meta.sha256!==i.sha256)fail('invalid_upload_binding');
+ const bytes=new Uint8Array(r.size);
+ for(let p=0;p<r.size;p+=PUT){
+  const b=await part(env,r.id,p/PUT);
+  if(b.length!==Math.min(PUT,r.size-p))fail('invalid_part');
+  if(!p)check(meta,b);
+  bytes.set(b,p);
+ }
+ if(sum(bytes)!==meta.sha256)fail('wrong_digest');
+ return {filename:meta.filename,size:r.size,sha256:meta.sha256,mime:meta.mime,kind:meta.kind,revision:r.meta,bytes};
+}
+
+// Consume the spool before the first cloud upload. No concurrent IM send or retry.
+export async function takeStaged(env:Env,id:string,revision:string){
+ const lock=await env.DB.prepare("UPDATE media_jobs SET state='uploading' WHERE id=? AND meta=? AND state='pending' AND expires>? RETURNING id").bind(id,revision,Date.now()).first();
+ if(!lock)fail('check_previous_delivery');
+ await purge(env,id);
 }

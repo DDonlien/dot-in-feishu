@@ -108,7 +108,10 @@ if(values.relay){
 if(values.verify||values.build){
  const run=(args,cwd)=>{const r=spawnSync(process.execPath,args,{cwd,stdio:'inherit'});if(r.error)throw r.error;if(r.status!==0)process.exit(r.status||1)};
  run(['tools/check.mjs'],root);
+ run(['tools/check-capabilities.mjs'],root);
+ run(['tools/check-phase2.mjs'],root);
  run(['node_modules/typescript/bin/tsc','--noEmit'],site);
  run(['node_modules/vitest/vitest.mjs','run'],site);
+ run(['tests/workerd-get.mjs'],site);
  if(values.build)run(['scripts/run-framework.mjs','build'],site);
 }

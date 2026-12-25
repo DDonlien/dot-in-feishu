@@ -121,4 +121,37 @@ try{
  assert.equal((await post('bad input')).status,403);
  assert.equal((await post('{"type":"url_verification","challenge":"plain"}')).status,403);
  console.log('Encrypted webhook, sealed bridge and fixed-destination relay OK');
+ const directSite='https://fixture.owner.chatgpt.site/feishu/webhook';
+ writeFileSync(join(dir,'config.json'),JSON.stringify({appId,sender,bot,endpoint:directSite}));
+ writeFileSync(join(dir,'mock.cjs'),`let n=0;global.fetch=async(url,init)=>{if(url!=='${directSite}'||init.redirect!=='error')throw Error();if(!n++)throw new TypeError('test transport failure');return Response.json({code:0})}`);
+ assert.match(run(['-r','./mock.cjs','bridge.cjs','--check'],'dummy-only'),/subscription_active/);
+ console.log('Direct Site and transient transport retry OK');
+ if(process.platform!=='win32'){
+  mkdirSync(join(dir,'instances'),{mode:0o700});
+  const setup=(id,appId,endpoint)=>{
+   const at=join(dir,'instances',id);
+   mkdirSync(at,{recursive:true,mode:0o700});
+   writeFileSync(join(at,'config.json'),JSON.stringify({appId,sender,bot,endpoint}),{mode:0o600});
+   writeFileSync(join(at,'secret'),'fixture-'+id,{mode:0o600});
+  };
+  copyFileSync(new URL('../bridge/compose-users.cjs',import.meta.url),join(dir,'compose-users.cjs'));
+  setup('one','cli_one',directSite);
+  setup('two','cli_two','https://other.owner.chatgpt.site/feishu/webhook');
+  const plan=JSON.parse(run(['compose-users.cjs']));
+  assert.equal(Object.keys(plan.services).length,2);
+  for(const id of ['one','two']){
+   const name='dot-'+id,svc=plan.services[name];
+   assert.deepEqual(svc.networks,[name]);
+   assert.deepEqual(svc.secrets,[{source:name,target:'feishu'}]);
+   assert.equal(plan.secrets[name].file,'./instances/'+id+'/secret');
+   assert.deepEqual(svc.volumes.filter(x=>x.includes('instances')),['./instances/'+id+'/config.json:/app/config.json:ro']);
+   assert(!svc.ports && svc.read_only && !JSON.stringify(plan).includes('fixture-'+id));
+  }
+  for(const [app,url] of [['cli_one','https://other.owner.chatgpt.site/feishu/webhook'],['cli_two',directSite],['cli_two','https://wrong.example/feishu/webhook']]){
+   setup('two',app,url);
+   assert.notEqual(spawnSync(process.execPath,['compose-users.cjs'],{cwd:dir}).status,0);
+  }
+  console.log('Isolated Compose services and duplicate binding rejection OK');
+ }else console.log('POSIX Compose generator checks require Linux/macOS or WSL Linux filesystem');
+
 }finally{rmSync(dir,{recursive:true,force:true})}

@@ -594,7 +594,7 @@ it('requests all enabled user scopes, binds the owner, renews with rotation and 
   if(url.includes('bitable/v1/')&&new Headers(init.headers).get('Authorization')==='Bearer fixture-personal-1')return api({ok:true});
   throw Error('unexpected api');
  });
- const grant=async(action:string)=>result(await tool('feishu_user_authorize',{action}));
+ const grant=async(action:string)=>result(await tool('feishu_user_authorize',{action,scopes:action==='start'?['base:read','base:write','offline_access']:undefined}));
  const op={path:'bitable/v1/apps/fixture/tables',method:'GET'};
  try{
   expect((await grant('start')).requested).toEqual(3);
@@ -645,11 +645,14 @@ it('redirects only the Site owner and keeps separate renewable grants under a pr
   if(url.includes('bitable/v1/'))return api({picked:new Headers(init.headers).get('Authorization')==='Bearer fixture-1'});
   throw Error('unexpected request');
  });
- const act=async(action:string)=>result(await tool('feishu_user_authorize',{action}));
+ const act=async(action:string)=>result(await tool('feishu_user_authorize',{action,scopes:action==='start'?all:undefined}));
  try{
   expect((await call())?.headers.get('location')).toContain('signin-with-chatgpt');
   expect((await call('different'))?.status).toBe(403);
   expect(attempts).toBe(0);
+  expect((await call('owner'))?.status).toBe(409);
+  expect(attempts).toBe(0);
+  expect((await act('start')).requested).toBe(50);
   expect((await call('owner'))?.headers.get('location')).toBe('https://accounts.feishu.cn/device');
   expect(attempts).toBe(2);
   expect((await act('start')).requested).toBe(50);
@@ -725,4 +728,26 @@ it('allows only the signed-in owner to install an encrypted webhook pair for thi
  env.FEISHU_ENCRYPT_KEY=key;
  expect((await verify(token))?.status).toBe(403);
  expect((await settings('owner',true))?.status).toBe(409);
+});
+
+it('does not silently consume an owner-approved pending device code during ordinary reads',async()=>{
+ vi.useFakeTimers({toFake:['Date']});
+ let exchanges=0;
+ vi.stubGlobal('fetch',async(url:string)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.includes('application/v6'))return api({app:{scopes:[{scope:'base:read',token_types:['user']},{scope:'offline_access',token_types:['user']}]}});
+  if(url.includes('/device_authorization'))return Response.json({device_code:'fixture-code',verification_uri_complete:'https://accounts.feishu.cn/device',interval:5,expires_in:600});
+  if(url.includes('/oauth/v3/token')){exchanges++;return Response.json({access_token:'fixture-token',expires_in:7200,refresh_token:'fixture-refresh',refresh_token_expires_in:36000,scope:'base:read offline_access'});}
+  if(url.includes('authen/v1/user_info'))return api({open_id:'sender'});
+  throw Error('unexpected');
+ });
+ try{
+  const auth=(action:string)=>tool('feishu_user_authorize',{action,...(action==='start'?{scopes:['base:read','offline_access']}:{})});
+  expect(result(await auth('start')).requested).toBe(2);
+  vi.setSystemTime(Date.now()+6000);
+  expect(result(await tool('feishu_workspace',{path:'bitable/v1/apps/fixture/tables',method:'GET'})).error).toBe('user_authorization_required');
+  expect(exchanges).toBe(0);
+  expect(result(await auth('status'))).toMatchObject({connected:false,pending:true});
+  expect(result(await auth('finish'))).toMatchObject({connected:true,renewable:true});expect(exchanges).toBe(1);
+ }finally{vi.useRealTimers();}
 });

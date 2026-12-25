@@ -17,6 +17,15 @@ function parse(input,{appId,sender,bot}){
  return {message_id:m.message_id,conversation_id:m.chat_id,chat_type:m.chat_type,sender_id:actor,text,message_type:m.message_type,
   source_content:retain?raw:undefined,content_omitted:!retain,thread_id:m.thread_id||null,parent_id:m.parent_id||null,root_id:m.root_id||null,mentions_bot};
 }
+function sealPacket(appSecret,body){
+  const label='FeishuDot:sealed:1',key=crypto.createHmac('sha256',appSecret).update(label).digest();
+  const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',key,iv);
+  cipher.setAAD(Buffer.from(label));
+  const packet=JSON.stringify({time:Date.now(),body});
+  const encrypted=Buffer.concat([cipher.update(packet,'utf8'),cipher.final(),cipher.getAuthTag()]);
+  const encrypt=['v1',iv.toString('base64'),encrypted.toString('base64')].join('.');
+  return encrypt;
+}
 function status(state){console.log(new Date().toISOString(),state)}
 async function main(){
  const cfg=JSON.parse(fs.readFileSync(require('node:path').join(__dirname,'config.json'),'utf8'));
@@ -24,18 +33,29 @@ async function main(){
  if(!/^https:\/\/[a-z0-9.-]+\/(?:api\/event|feishu\/webhook)$/.test(endpoint)||!/^cli_[a-z0-9]+$/.test(appId)||![sender,bot].every(x=>/^ou_[a-z0-9]+$/.test(x))||sender===bot)throw Error('missing configuration');
  const appSecret=fs.readFileSync(process.env.CREDENTIALS_DIRECTORY?require('node:path').join(process.env.CREDENTIALS_DIRECTORY,'feishu') : 0,'utf8').trim();
  if(!appSecret)throw Error('missing credential');
- async function post(body){
-  const label='FeishuDot:sealed:1',key=crypto.createHmac('sha256',appSecret).update(label).digest();
-  const iv=crypto.randomBytes(12),cipher=crypto.createCipheriv('aes-256-gcm',key,iv);
-  cipher.setAAD(Buffer.from(label));
-  const packet=JSON.stringify({time:Date.now(),body});
-  const encrypted=Buffer.concat([cipher.update(packet,'utf8'),cipher.final(),cipher.getAuthTag()]);
-  const encrypt=['v1',iv.toString('base64'),encrypted.toString('base64')].join('.');
-  const r=await fetch(endpoint,{method:'POST',redirect:'error',body:JSON.stringify({encrypt}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(9000)});
-  if(!r.ok)return r.status;
+ async function post(body,timeout=9000){
+  const encrypt=sealPacket(appSecret,body);
+  const r=await fetch(endpoint,{method:'POST',redirect:'error',body:JSON.stringify({encrypt}),headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(timeout)});
+  if(!r.ok){await r.body?.cancel();return r.status;}
   return (await r.json()).code===0?202:502;
  }
- if(await post('check')!==202)throw Error('no subscription');
+ // Retries are only for transient transport/status failures. Event IDs are deduplicated by the Site.
+ async function deliver(body){
+  const until=Date.now()+55000;
+  let code=0;
+  for(const delay of [0,250,500,1000,2000,3500,5000,7000,10000,12000]){
+   if(Date.now()+delay>=until)break;
+   if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+   try{code=await post(body,Math.max(1,Math.min(9000,until-Date.now())))}catch(error){
+    if(!['TimeoutError','TypeError','SyntaxError','AbortError'].includes(error.name))throw error;
+    code=0;
+   }
+   if(code!==0&&code!==408&&code!==429&&code<500)break;
+  }
+  return code;
+ }
+ const check=await deliver('check');
+ if(check!==202){status('check_'+check);throw Error('no subscription');}
  status('subscription_active');
  if(process.argv.includes('--check'))return;
  const sdk=require('@larksuiteoapi/node-sdk');
@@ -44,16 +64,12 @@ async function main(){
    try{
     const data=parse(e,cfg);
     if(!data)return;
-    const body=data;
-    for (const delay of [0,2500,10000]){
-     if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
-     const code=await post(body).catch(()=>0);status('event_'+code);
-     if(code===202||code===403)break;
-    }
+    status('event_'+await deliver(data));
    }catch{status('event_error')}
  }});
  const starting=setTimeout(()=>process.exit(1),90000);const ws=new sdk.WSClient({appId,appSecret,logger,autoReconnect:true,onReady:()=>{clearTimeout(starting);status('connected')},onReconnected:()=>{clearTimeout(starting);status('reconnected')},onReconnecting:()=>status('reconnecting'),onError:()=>status('connection_error')});
- await ws.start({eventDispatcher:events});
+ const dispatcher=cfg.observations?.length?require('./observations.cjs').observationDispatcher(events,cfg,post):events;
+ await ws.start({eventDispatcher:dispatcher});
 }
 if(require.main===module)main().catch(()=>{console.error('FeishuDot unavailable');process.exit(1)});
-module.exports={parse};
+module.exports={parse,sealPacket};

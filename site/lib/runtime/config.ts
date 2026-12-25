@@ -1,5 +1,8 @@
 export interface Env {
   DB: D1Database;
+  FEISHU_OWNER_PUBLIC_JWK?:string;
+  FEISHU_OBSERVATIONS?:string;
+  FEISHU_OBSERVATION_TENANT?:string;
   FEISHU_DIRECT_ONLY?:string;
   APP_ID:string;
   FEISHU_APP_SECRET:string;

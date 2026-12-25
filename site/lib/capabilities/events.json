@@ -1,0 +1,98 @@
+{
+  "drive.file.deleted_v1": {
+    "field": "file_token",
+    "actor": "operator_id.open_id"
+  },
+  "drive.file.trashed_v1": {
+    "field": "file_token",
+    "actor": "operator_id.open_id"
+  },
+  "drive.file.title_updated_v1": {
+    "field": "file_token",
+    "actor": "operator_id.open_id"
+  },
+  "drive.file.permission_member_added_v1": {
+    "field": "file_token",
+    "actor": "operator_id.open_id"
+  },
+  "drive.file.permission_member_removed_v1": {
+    "field": "file_token",
+    "actor": "operator_id.open_id"
+  },
+  "drive.file.permission_member_applied_v1": {
+    "field": "file_token",
+    "actor": "operator_id.open_id"
+  },
+  "drive.file.bitable_field_changed_v1": {
+    "field": "file_token",
+    "actor": "operator_id.open_id"
+  },
+  "drive.file.bitable_record_changed_v1": {
+    "field": "file_token",
+    "actor": "operator_id.open_id"
+  },
+  "drive.file.read_v1": {
+    "field": "file_token",
+    "actor": "operator_id_list"
+  },
+  "drive.file.edit_v1": {
+    "field": "file_token",
+    "actor": "operator_id_list"
+  },
+  "drive.file.created_in_folder_v1": {
+    "field": "folder_token",
+    "actor": "operator_id.open_id"
+  },
+  "im.chat.access_event.bot_p2p_chat_entered_v1": {
+    "field": "chat_id",
+    "actor": "operator_id.open_id"
+  },
+  "im.chat.member.bot.added_v1": {
+    "field": "chat_id",
+    "actor": "operator_id.open_id"
+  },
+  "im.chat.member.bot.deleted_v1": {
+    "field": "chat_id",
+    "actor": "operator_id.open_id"
+  },
+  "im.chat.member.user.added_v1": {
+    "field": "chat_id",
+    "actor": "operator_id.open_id"
+  },
+  "im.chat.member.user.deleted_v1": {
+    "field": "chat_id",
+    "actor": "operator_id.open_id"
+  },
+  "im.chat.member.user.withdrawn_v1": {
+    "field": "chat_id",
+    "actor": "operator_id.open_id"
+  },
+  "im.chat.updated_v1": {
+    "field": "chat_id",
+    "actor": "operator_id.open_id"
+  },
+  "im.chat.disbanded_v1": {
+    "field": "chat_id",
+    "actor": "operator_id.open_id"
+  },
+  "im.message.reaction.created_v1": {
+    "field": "message_id",
+    "actor": "user_id.open_id"
+  },
+  "im.message.reaction.deleted_v1": {
+    "field": "message_id",
+    "actor": "user_id.open_id"
+  },
+  "application.bot.menu_v6": {
+    "field": "event_key",
+    "actor": "operator.operator_id.open_id"
+  },
+  "card.action.trigger": {
+    "field": "context.open_message_id",
+    "actor": "operator.open_id"
+  },
+  "url.preview.get": {
+    "field": "context.open_message_id",
+    "actor": "operator.open_id"
+  }
+}

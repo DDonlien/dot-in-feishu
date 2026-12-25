@@ -4,7 +4,7 @@ import {encrypt,decrypt} from './runtime/crypto';
 import {Failure,boundedText,type Env} from './runtime/config';
 
 type Grant={access:string;until:number;refresh?:string;scope:string};
-type Pending={device:string;next:number;interval:number;url:string;code?:string;requested:number;total:number};
+type Pending={selection?:string[];batch?:string[];device:string;next:number;interval:number;url:string;code?:string;requested:number;total:number};
 type Secret={value:string;expires_at:number;locked:number};
 const id=(env:Env,kind:string)=>deliveryKey(env,JSON.stringify([env.APP_ID,env.SENDER_ID,env.OWNER_USER_ID]),'user:'+kind);
 async function read<T>(env:Env,key:string){
@@ -56,13 +56,16 @@ async function oauth(env:Env,values:Record<string,string>,device=false){
  }
  return r;
 }
-async function accept(env:Env,r:Record<string,unknown>,key:string,lock:number,prior?:Grant){
+async function accept(env:Env,r:Record<string,unknown>,key:string,lock:number,prior?:Grant,requested?:string[]){
  if(typeof r.access_token!=='string'||!r.access_token||!(Number(r.expires_in)>0))throw new Failure('invalid_grant_response');
  const who=(await api(env,'authen/v1/user_info',undefined,r.access_token)).data;
  if(!env.SENDER_ID||who?.open_id!==env.SENDER_ID)throw new Failure('wrong_feishu_user');
  const grant:Grant={access:r.access_token,until:Date.now()+Number(r.expires_in)*1000,
   refresh:typeof r.refresh_token==='string'?r.refresh_token:undefined,
   scope:typeof r.scope==='string'?r.scope:prior?.scope??''};
+ const permitted=prior?.scope.split(' ')??requested;
+ if(!permitted||!grant.scope||grant.scope.split(' ').some(s=>!permitted.includes(s))||
+   (grant.refresh&&!permitted.includes('offline_access')))throw new Failure('unrequested_oauth_grant');
  const expiry=grant.refresh&&Number(r.refresh_token_expires_in)>0?Date.now()+Number(r.refresh_token_expires_in)*1000:grant.until;
  if(prior)await save(env,key,grant,Math.max(grant.until,expiry),lock);
  else{
@@ -85,7 +88,7 @@ async function grants(env:Env){
   return {row,data,scopes:data.scope.split(' ').filter(Boolean)};
  }));
 }
-export async function settleConsent(env:Env){
+async function settleConsent(env:Env){
  const pending=await read<Pending>(env,id(env,'device'));
  if(pending&&pending.data.next<=Date.now()){
   try{await authorizeUser(env,'finish')}
@@ -95,7 +98,6 @@ export async function settleConsent(env:Env){
  }
 }
 export async function userAccess(env:Env,path='',scope?:string){
- await settleConsent(env);
  const domain=path.split('/')[0];
  const available=await grants(env);
  const essentials:Record<string,string>={bitable:'bitable:app',wiki:'wiki:node:retrieve',sheets:'sheets:spreadsheet:read',docx:'docx:document',im:'im:message:readonly'};
@@ -113,7 +115,7 @@ export async function userAccess(env:Env,path='',scope?:string){
   return (await accept(env,r,key,lock,cur.data)).access;
  });
 }
-export async function authorizeUser(env:Env,action:'status'|'start'|'finish'|'disconnect'){
+export async function authorizeUser(env:Env,action:'status'|'start'|'finish'|'disconnect'|'resume',selection?:string[]){
  const key=id(env,'device'),grantKey=id(env,'grant');
  await env.DB.prepare('DELETE FROM dot_grants WHERE expires_at<=?').bind(Date.now()).run();
  if(action==='disconnect'){
@@ -139,7 +141,7 @@ export async function authorizeUser(env:Env,action:'status'|'start'|'finish'|'di
     throw e;
    }
    try{
-    const grant=await accept(env,r,key,lock);
+    const grant=await accept(env,r,key,lock,undefined,cur.data.batch);
     const all=await grants(env);
     return {connected:true,renewable:!!grant.refresh,granted_scopes:[...new Set(all.flatMap(g=>g.scopes))]};
    }catch(e){
@@ -148,31 +150,41 @@ export async function authorizeUser(env:Env,action:'status'|'start'|'finish'|'di
    }
   });
  }
+ if(action==='resume'){
+  const pending=await read<Pending>(env,key);
+  if(pending?.data.batch)return ticket(pending.data,pending.row.expires_at);
+  return {connected:(await grants(env)).length>0};
+ }
  if(action==='start'){
+  if(!selection?.some(s=>s!=='offline_access'))throw new Failure('select_user_scopes');
   try{await settleConsent(env)}
   catch(e){if(!(e instanceof Failure&&['oauth_access_denied','oauth_expired_token','oauth_invalid_grant'].includes(e.category)))throw e}
  }
  const enabled=await permissions(env);
  const all=await grants(env);
  const granted=[...new Set(all.flatMap(g=>g.scopes))];
- const missing=enabled.user.filter(s=>s!=='offline_access'&&!granted.includes(s));
+ const chosen=action==='start'?[...new Set(selection)].sort():enabled.user;
+ if(chosen.some(s=>!enabled.user.includes(s)))throw new Failure('unpublished_user_scope');
+ const missing=chosen.filter(s=>s!=='offline_access'&&!granted.includes(s));
  const active=await read<Pending>(env,key);
  if(action==='status'||(!missing.length&&all.length)){
   return {enabled,connected:!!all.length,renewable:all.length>0&&all.every(g=>!!g.data.refresh),granted_scopes:granted,
    pending:!!active,remaining:missing.length};
  }
- if(active?.data.url)return ticket(active.data,active.row.expires_at);
+ if(active?.data.url){
+  if(active.data.selection?.join(' ')!==chosen.join(' '))throw new Failure('different_consent_pending');
+  return ticket(active.data,active.row.expires_at);
+ }
  if(!missing.length)throw new Failure('app_has_no_user_scopes');
- // Request the entire outstanding set. Only reduce the batch on an explicit
- // provider size refusal. Include refresh permission in each independent batch.
- const refresh=enabled.user.includes('offline_access')?['offline_access']:[];
+ // Only explicitly selected scopes. A renewable grant also requires explicit selection.
+ const refresh=chosen.includes('offline_access')?['offline_access']:[];
  const priority='bitable:app wiki:node:retrieve wiki:node:read sheets:spreadsheet:read sheets:spreadsheet:write_only docx:document drive:drive base:record:read base:record:retrieve base:table:read base:field:read im:message:readonly im:message.group_msg:get_as_user im:message.p2p_msg:get_as_user im:chat:read search:message search:docs:read task:task:read task:tasklist:read task:task:write task:tasklist:write calendar:calendar contact:user.base:readonly'.split(' ');
  const ranked=[...new Set([...priority.filter(s=>missing.includes(s)),...missing])];
- let r,requested=0;
+ let r,requested=0,accepted:string[]=[];
  for(const cap of [...new Set([missing.length+refresh.length,200,100,50,25])]){
   if(cap>missing.length+refresh.length)continue;
   const batch=[...ranked.slice(0,cap-refresh.length),...refresh].sort();
-  try{r=await oauth(env,{scope:batch.join(' ')},true);requested=batch.length;break}
+  try{r=await oauth(env,{scope:batch.join(' ')},true);requested=batch.length;accepted=batch;break}
   catch(e){if(!(e instanceof Failure&&e.category==='oauth_scope_limit'))throw e}
  }
  if(!r)throw new Failure('oauth_scope_limit');
@@ -180,7 +192,7 @@ export async function authorizeUser(env:Env,action:'status'|'start'|'finish'|'di
  if(link.protocol!=='https:'||link.username||link.password||link.port||!/(^|\.)feishu\.cn$/i.test(link.hostname)||
     !r.device_code||!(r.expires_in>0))throw new Failure('invalid_device_response');
  const interval=Math.max(5,Number(r.interval)||5);
- const data={device:r.device_code,interval,next:Date.now()+interval*1000,url:link.href,code:r.verification_uri_complete?undefined:r.user_code,
+ const data={batch:accepted,selection:chosen,device:r.device_code,interval,next:Date.now()+interval*1000,url:link.href,code:r.verification_uri_complete?undefined:r.user_code,
   requested,total:missing.length+refresh.length};
  const expires=Date.now()+r.expires_in*1000;
  await save(env,key,data,expires);

@@ -16,7 +16,7 @@ async function connect(req:Request,env:Env){
  if(!req.headers.get('oai-authenticated-user-id'))return redirect('/signin-with-chatgpt?return_to=%2Fconnect');
  try{owner(req,env)}catch{return new Response(null,{status:403,headers})}
  try{
-  const result=await authorizeUser(env,'start');
+  const result=await authorizeUser(env,'resume');
   if('verification_url' in result&&!result.user_code)return redirect(result.verification_url);
   if('connected' in result&&result.connected)return redirect('/setup');
   return Response.json({error:'use_private_dot_authorization'},{status:409,headers});

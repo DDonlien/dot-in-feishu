@@ -1,3 +1,4 @@
+import {observe,observeBridge} from '../capabilities/observations';
 import {eventKeys} from '../runtime/webhook-settings';
 import {createHmac,createHash,createDecipheriv} from 'node:crypto';
 import {decrypt,equal} from '../runtime/crypto';
@@ -26,6 +27,10 @@ export async function webhook(req:Request,env:Env,ctx?:Pick<ExecutionContext,'wa
    if(!Number.isSafeInteger(packet.time)||Math.abs(now-packet.time)>90000)return reject();
    const ok=()=>Response.json({code:0});
    if(packet.body==='check')return await count(env)>0?ok():new Response(null,{status:409});
+   if(packet.body?.kind==='observation.v1'){
+    if(!await observeBridge(env,packet.body,now))return reject();
+    return ok();
+   }
    const parsed=payload.safeParse(packet.body);
    if(!parsed.success||!role(env,parsed.data))return reject();
    const res=await ingest(env,parsed.data,now,now,'bridge',ctx);
@@ -56,7 +61,7 @@ export async function webhook(req:Request,env:Env,ctx?:Pick<ExecutionContext,'wa
   if(!signed||!h||typeof h.token!=='string'||!equal(h.token,token)||h.app_id!==env.APP_ID){note('invalid_signature');return reject()}
   note('signed_event');
   const ack=()=>Response.json({code:0});
-  if(h.event_type!=='im.message.receive_v1')return ack();
+  if(h.event_type!=='im.message.receive_v1'){await observe(env,h,data.event,now);return ack()}
   const {message:m,sender}=data.event;
   const actor=sender?.sender_id?.open_id;
   if(!m||typeof m!=='object'||sender?.sender_type!=='user'||typeof actor!=='string'||!actor)return ack();

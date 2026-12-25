@@ -1,4 +1,3 @@
-import {settleConsent} from '../access';
 import {follows,remember,receipt} from '../routing';
 import {role,trackQuestion,groupText} from '../group-question';
 import {quotedContext} from '../references';
@@ -41,9 +40,8 @@ export async function ingest(env:Env,data:z.infer<typeof payload>,now:number,cre
  if(question)await trackQuestion(env,data,now);
  else{const src=await claimDelivery(env,id,'source',now);if(src)await finishDelivery(env,src,'delivered',Date.now());}
  const tracking=question?Promise.resolve():track(env,data,now,created,transport).catch(()=>null);
- // New owner interactions finish the most recent user-approved challenge.
- // A pending, declined or expired consent must never block normal bot delivery.
- if(!question&&ctx)ctx.waitUntil(settleConsent(env).catch(()=>undefined));
+ // Incoming chat delivery must not consume an OAuth device code.
+ // Only an explicit finish call can settle consent and report its exact outcome.
  const eventId=deliveryKey(env,id,'event');
 
  const send=async()=>{

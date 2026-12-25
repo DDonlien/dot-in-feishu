@@ -1,3 +1,4 @@
+import {registry,sanitize,requiresApproval} from './capabilities/catalog';
 import {z} from 'zod';
 import {api,auth,target} from './feishu';
 import {type Env,Failure} from './runtime/config';
@@ -127,7 +128,10 @@ export const userArgs=z.object({
  method:z.enum(['GET','POST','PUT','PATCH','DELETE']),body:z.record(z.string(),z.unknown()).optional(),
 }).strict();
 export async function workspace(env:Env,p:z.infer<typeof userArgs>){
- if(p.method==='GET'&&p.body||p.body&&Buffer.byteLength(JSON.stringify(p.body))>46000)throw new Failure('invalid_request_body');
+ if(p.method!=='GET')throw new Failure('use_confirmed_operation');
+ const route=[...registry.values()].find(r=>r.verb==='GET'&&new RegExp('^'+r.url.replace(/:\w+/g,'[a-zA-Z0-9_-]+')+'$').test(p.path));
+ if(!route||requiresApproval(route)||Object.keys(p.params??{}).some(k=>!route.query.includes(k)))throw new Failure('use_confirmed_operation');
+ if(p.body||p.body&&Buffer.byteLength(JSON.stringify(p.body))>46000)throw new Failure('invalid_request_body');
  const token=await userAccess(env,p.path,p.scope);
  if(!token)throw new Failure('user_authorization_required');
  const q=new URLSearchParams();
@@ -135,5 +139,5 @@ export async function workspace(env:Env,p:z.infer<typeof userArgs>){
   if(/^(?:access_token|app_secret|refresh_token|authorization)$/i.test(key))throw new Failure('invalid_query_parameter');
   q.set(key,String(value));
  }
- return {identity:'user',data:(await api(env,p.path+(q.size?'?'+q:''),p.body,token,p.method)).data??null};
+ return {identity:'user',data:sanitize((await api(env,p.path+(q.size?'?'+q:''),p.body,token,p.method)).data??null)};
 }
