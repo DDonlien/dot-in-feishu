@@ -81,7 +81,7 @@ lines.push('','## 未包含在应用清单的个人授权','');
 for(const r of ops.filter(r=>r.as==='user'&&r.scopes.some(s=>!tenant.includes(s))))lines.push('- '+r.op+' → '+r.scopes.join(' / '));
 const out=lines.join('\n')+'\n',dest=file('docs/capabilities-matrix.md');
 if(process.argv.includes('--write'))writeFileSync(dest,out);
-else assert.ok(readFileSync(dest,'utf8')===out,'Rerun node tools/check-capabilities.mjs --write after manual review');
+else assert.ok(readFileSync(dest,'utf8').replace(/\r\n/g,'\n')===out,'Rerun node tools/check-capabilities.mjs --write after manual review');
 console.log('Audited',tenant.length,'scopes,',ops.length,'fixed operations,',Object.keys(events).length,'observation rules');
 
 // Ephemeral synthetic fixture only, never load owner keys or files in verification.

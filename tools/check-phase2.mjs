@@ -79,5 +79,5 @@ for(const [k,rule] of Object.entries(events)){
 }
 const out=file('docs/operation-matrix.md'),content=lines.join('\n')+'\n';
 if(process.argv.includes('--write'))writeFileSync(out,content);
-else assert.ok(readFileSync(out,'utf8')===content,'Review and regenerate operation matrix');
+else assert.ok(readFileSync(out,'utf8').replace(/\r\n/g,'\n')===content,'Review and regenerate operation matrix');
 console.log('Checked',operations.length,'operations,',nPage,'document snapshots,',nSdk,'SDK declarations and 24 event selectors');
