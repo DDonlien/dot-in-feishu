@@ -6,7 +6,17 @@ import {api,auth,target} from './feishu';
 // Feishu's public bot API does not expose an incoming-message read-receipt write.
 export const icons={read:'CheckMark',thinking:'OnIt',running:'OnIt',codex:'OnIt',writing:'OnIt',clear:'',waiting:'',done:'DONE',failed:'CrossMark'};
 type Stage=keyof typeof icons;
-type Row={stage:Stage|'new'|'clear',reaction:string|null,question:string|null,locked:number};
+type Row={scope:string,stage:Stage|'new'|'clear'|'answered',reaction:string|null,reply:string|null,problem:string|null,locked:number};
+// Only the bot's own successful progress replies are eligible as OnIt anchors.
+// Old reply values are hashes for a retired waiting flow, never message IDs.
+type Doing={active:string|null,seen:string[]};
+async function doingState(env:Env,key:string,value:string|null):Promise<Doing>{
+ if(!value?.startsWith('doing:'))return {active:null,seen:[]};
+ const data:Doing=JSON.parse(await decrypt(value.slice(6),env.SUBSCRIPTION_ENCRYPTION_KEY,key+':doing'));
+ if(!Array.isArray(data.seen)||(data.active!==null&&(!target.shape.message_id.safeParse(data.active).success||!data.seen.includes(data.active))))
+  throw new Failure('invalid_progress_anchor');
+ return data;
+}
 const index=(env:Env,id:string)=>deliveryKey(env,id,'progress');
 const pendingIndex=(env:Env,id:string)=>deliveryKey(env,id,'waiting-reply');
 export async function timing(env:Env,id:string,field:'started'|'sending'|'sent'|'delivered'){
@@ -21,46 +31,63 @@ async function lock(env:Env,key:string){
  }
  throw new Failure('progress_busy');
 }
-export async function setProgress(env:Env,id:string,stage:Stage,replyId?:string){
+export async function setProgress(env:Env,id:string,stage:Stage|'answered',replyId?:string,chatId?:string){
  const key=index(env,id);
  const row=await lock(env,key);
- let reaction=row.reaction,current=row.stage,problem=null,question=row.question;
+ let reaction=row.reaction,current=row.stage,reply=row.reply,problem=row.problem;
  try{
-  // Historical thinking/writing rows may still have the older icon. Normalize
-  // only if this specific message receives a new authorized progress update.
+  if(chatId&&row.scope!==deliveryKey(env,chatId,'chat'))return {stage:'unavailable'};
+  // An ambiguous POST without a reaction ID cannot be safely moved or retried.
+  if(problem==='reaction_unconfirmed')throw new Failure('reaction_unconfirmed');
+  // Ordinary answers remove only an outstanding read receipt, never task state.
+  if(stage==='answered'&&current!=='new'&&current!=='read')return {stage:'unchanged'};
+  if(current==='done'||current==='clear'||(stage==='read'&&current!=='new'))return {stage:current};
+  const running=stage!=='answered'&&icons[stage]==='OnIt';
+  const doing=await doingState(env,key,reply);
+  const oldTarget=doing.active??id;
+  const newTarget=running?(replyId??oldTarget):id;
+  // Feishu can return an earlier reply ID on a UUID retry. Never move a newer
+  // marker back to a superseded reply, including after a terminal transition.
+  if(replyId&&doing.seen.includes(replyId)&&replyId!==doing.active)return {stage:current};
   const legacyIcon=current==='thinking'||current==='writing';
-  if(current==='done'||(stage==='clear'&&!['new','read','running','thinking','writing','codex'].includes(current))||(stage==='read'&&current!=='new')||(!replyId&&!legacyIcon&&current===stage&&(reaction||!icons[stage])))return {stage:current};
-  if(stage==='thinking'||stage==='running'||stage==='codex'||stage==='writing')await timing(env,id,'started');
-  const owner=question?.startsWith('at:')?await decrypt(question.slice(3),env.SUBSCRIPTION_ENCRYPTION_KEY,key):id;
-  const destination=replyId||id;
-  if(reaction&&owner===destination&&!legacyIcon&&current!=='new'&&icons[current]===icons[stage]&&icons[stage]){
+  if(!legacyIcon&&oldTarget===newTarget&&current===stage&&(reaction||stage==='waiting'))return {stage:current};
+  if(running)await timing(env,id,'started');
+  if(reaction&&!legacyIcon&&oldTarget===newTarget&&current!=='new'&&current!=='answered'&&
+     stage!=='answered'&&icons[current]===icons[stage]&&icons[stage]){
    current=stage;
    return {stage};
   }
-  // No Feishu API call is needed when there is neither an old reaction nor a requested marker.
-  if(!reaction&&!icons[stage]){
-   current=stage;
-   return {stage};
-  }
-  const token=await auth(env),path=(message:string)=>'im/v1/messages/'+message+'/reactions';
+  const token=await auth(env);
+  // Prepare the replacement before deleting. Commit its encrypted anchor
+  // only with the corresponding successful reaction (or waiting transition).
+  const encodeDoing=(active:string|null,seen:string[])=>encrypt(
+   JSON.stringify({active,seen}),env.SUBSCRIPTION_ENCRYPTION_KEY,key+':doing').then(data=>'doing:'+data);
+  const cleared=doing.active?await encodeDoing(null,doing.seen):reply;
+  const seen=replyId&&!doing.seen.includes(replyId)?[...doing.seen,replyId]:doing.seen;
+  const replacement=newTarget!==id||stage==='waiting'||stage==='failed'?
+   await encodeDoing(newTarget===id?null:newTarget,seen):cleared;
+  // Delete first. An uncertain delete must never leave two active markers.
   if(reaction){
-   await api(env,path(owner)+'/'+encodeURIComponent(reaction),undefined,token,'DELETE');
+   await api(env,'im/v1/messages/'+oldTarget+'/reactions/'+encodeURIComponent(reaction),undefined,token,'DELETE');
    reaction=null;
-   question=null;
+   reply=cleared;
+   current=replyId||doing.active?'answered':'new';
   }
-  if(icons[stage]){
-   const at=destination===id?null:'at:'+await encrypt(destination,env.SUBSCRIPTION_ENCRYPTION_KEY,key);
-   const r=await api(env,path(destination),{reaction_type:{emoji_type:icons[stage]}},token);
-   if(!r.data?.reaction_id)throw new Failure('reaction_missing');
+  if(stage!=='answered'&&icons[stage]){
+   const r=await api(env,'im/v1/messages/'+newTarget+'/reactions',{reaction_type:{emoji_type:icons[stage]}},token)
+    .catch(error=>{if(error instanceof Failure&&/^feishu_23\d{4}$/.test(error.category))throw error;
+     throw new Failure('reaction_unconfirmed')});
+   if(typeof r.data?.reaction_id!=='string'||!r.data.reaction_id)throw new Failure('reaction_unconfirmed');
    reaction=r.data.reaction_id;
-   question=at;
   }
+  reply=replacement;
+  problem=null;
   current=stage;
-  return {stage};
+  return {stage:stage==='answered'?(row.reaction?'read_cleared':'unchanged'):stage};
  }catch(e){problem=e instanceof Failure?e.category:'reaction_failed';throw e}
  finally{
-  await env.DB.prepare('UPDATE progress SET locked=0,stage=?,reaction=?,question=?,problem=? WHERE id=? AND locked=?')
-   .bind(problem?current:current==='thinking'||current==='writing'||current==='codex'?'running':current,reaction,question,problem,key,row.locked).run();
+  await env.DB.prepare('UPDATE progress SET locked=0,stage=?,reaction=?,reply=?,problem=? WHERE id=? AND locked=?')
+   .bind(problem?current:current==='thinking'||current==='writing'||current==='codex'?'running':current,reaction,reply,problem,key,row.locked).run();
  }
 }
 export async function markWaiting(env:Env,sourceId:string,replyId:string,token:string){

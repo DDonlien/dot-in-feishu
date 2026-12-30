@@ -53,7 +53,7 @@ export async function verifySource(env:Env,id:string){
  if(!row)throw new Failure('not_received_or_expired');
  return auth(env);
 }
-export async function reply(env:Env,id:string,text:string,outcome?:'done'|'waiting'|'codex'|'thinking'|'failed',inThread?:boolean,topicMessageId?:string){
+export async function reply(env:Env,id:string,text:string,outcome?:'running'|'done'|'waiting'|'codex'|'thinking'|'failed',inThread?:boolean,topicMessageId?:string){
  let token:string;
  try{token=await verifySource(env,id)}catch(e){
   if(!(e instanceof Failure)||e.category!=='not_received_or_expired'||!await isQuestionSource(env,id))throw e;
@@ -80,15 +80,25 @@ export async function reply(env:Env,id:string,text:string,outcome?:'done'|'waiti
   msg_type:'text',content:JSON.stringify({text}),
   ...(threaded?{reply_in_thread:true}:{}),
   uuid:deliveryKey(env,id,topicMessageId?JSON.stringify(['topic_reply',anchor,text]):threaded?JSON.stringify(['reply_in_thread',text]):text).slice(0,48)
- },token).catch(async error=>{if(outcome!==undefined)await setProgress(env,id,'failed').catch(()=>null);throw error});
+ },token);
  await timing(env,id,'sent').catch(()=>null);
  const replyId=r.data?.message_id;
- if(!target.shape.message_id.safeParse(replyId).success)throw new Failure('reply_id_unavailable');
+ if(!target.shape.message_id.safeParse(replyId).success||replyId===id||replyId===anchor)throw new Failure('reply_id_unavailable');
+ // The reply endpoint supplies the bot message ID. Reject contradictory
+ // metadata, including a different source chat, before touching any reaction.
+ const sender=r.data.sender;
+ // In a thread Feishu may report the root rather than the replied-to child.
+ const threadRoot=r.data.thread_id&&r.data.root_id===r.data.parent_id;
+ if((sender?.sender_type&&sender.sender_type!=='app')||
+    (sender?.id&&sender.id!==env.APP_ID&&sender.id!==env.BOT_ID)||
+    (r.data.parent_id&&r.data.parent_id!==anchor&&!threadRoot)||
+    replyId===r.data.root_id||replyId===r.data.parent_id)return {message_id:replyId,feedback:'unavailable'};
+
  // Status failure after a successful send must not be reported as a send failure.
- // Associate ongoing work with the bot's actual progress receipt. Never re-send on feedback failure.
- const feedback=await setProgress(env,id,outcome??'clear',outcome==='thinking'||outcome==='codex'?replyId:undefined).catch(()=>null);
+ // A transport error is not evidence that the underlying task failed.
+ const feedback=await setProgress(env,id,outcome??'answered',replyId,r.data.chat_id).catch(()=>null);
  if(typeof r.data?.chat_id==='string')await remember(env,r.data.chat_id,replyId,r.data.thread_id).catch(()=>console.error('reply_route_unavailable'));
- const waiting=outcome==='waiting'?await markWaiting(env,id,replyId,token).then(()=>true,()=>false):null;
+ const waiting=outcome==='waiting'&&feedback?.stage==='waiting'?await markWaiting(env,id,replyId,token).then(()=>true,()=>false):null;
  return {message_id:replyId,feedback:feedback?.stage??'unavailable',
   ...(waiting===null?{}:{waiting_reaction:waiting?'present':'unavailable'}),
   ...(typeof r.data.thread_id==='string'&&r.data.thread_id?{thread_id:r.data.thread_id}:{})};

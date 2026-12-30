@@ -11,3 +11,5 @@
 **/.next/
 site-values.local.json
 DEPLOYMENT.local.md
+
+/_local-artifacts/

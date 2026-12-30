@@ -59,8 +59,8 @@ it('adds the synthetic receipt once, clears it on ordinary replies, and marks DO
  const a=await tool('feishu_reply',{message_id:'om_source0',text:'Short'});
  const b=await tool('feishu_reply',{message_id:'om_source1',text:'In thread',reply_in_thread:true});
  const c=await tool('feishu_reply',{message_id:'om_source2',text:'Task actually completed',outcome:'done'});
- expect(result(a)).toEqual({message_id:'om_reply0',feedback:'clear'});
- expect(result(b)).toEqual({message_id:'om_reply1',feedback:'clear',thread_id:'omt_fixture'});
+ expect(result(a)).toEqual({message_id:'om_reply0',feedback:'read_cleared'});
+ expect(result(b)).toEqual({message_id:'om_reply1',feedback:'read_cleared',thread_id:'omt_fixture'});
  expect(result(c)).toEqual({message_id:'om_reply2',feedback:'done'});
  const replies=requests.filter(r=>r.path.endsWith('/reply'));
  expect(replies[0].body).not.toHaveProperty('reply_in_thread');
@@ -100,7 +100,7 @@ it('adds native OKR only to the bot reply; clears only that reaction after exact
  await track(env,incoming('om_correct','允许','om_waiting1'),now,now,'fixture');
  expect(clears().map(r=>r.path)).toEqual(['im/v1/messages/om_waiting1/reactions/reaction-OKR']);
 });
-it('never reports reply failure or resends when just the waiting reaction fails; send failure marks CrossMark',async()=>{
+it('never reports reply failure or resends when just the waiting reaction fails; a transport failure leaves the source unchanged',async()=>{
  let sends=0;
  const icons:string[]=[];
  vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
@@ -117,7 +117,9 @@ it('never reports reply failure or resends when just the waiting reaction fails;
  expect(result(await tool('feishu_reply',{message_id:'om_waitcase',text:'Review',outcome:'waiting'}))).toEqual({message_id:'om_waiting2',feedback:'waiting',waiting_reaction:'unavailable'});
  expect(sends).toBe(1);
  expect(result(await tool('feishu_reply',{message_id:'om_failcase',text:'Expected to fail',outcome:'done'}))).toEqual({error:'feishu_55'});
- expect(icons).toContain('CrossMark');expect(icons).not.toContain('DONE');
+ expect(icons).not.toContain('CrossMark');expect(icons).not.toContain('DONE');
+ expect(db.prepare('SELECT stage,reaction,sent FROM progress WHERE id=?').get(deliveryKey(env,'om_failcase','progress')))
+  .toEqual({stage:'read',reaction:'fixture',sent:null});
 });
 it('reads only source-authorized standalone and rich-post images, rejecting malformed and oversized content',async()=>{
  const png=Buffer.from([137,80,78,71,13,10,26,10,0,0,0,0]);
@@ -271,7 +273,7 @@ it('anchors native topics to explicit owner, bot or other-sender messages only i
  await authorize('om_newtopic','group');
  const ask=(anchor:string,extra={})=>tool('feishu_reply',{message_id:'om_newtopic',topic_message_id:anchor,text:'Review subject',...extra});
  for(const id of ['om_owner44','om_bot444','om_other44']){
-  expect(result(await ask(id))).toEqual({message_id:'om_sent'+id,feedback:'clear',thread_id:'omt_'+id});
+  expect(result(await ask(id))).toEqual({message_id:'om_sent'+id,feedback:id==='om_owner44'?'read_cleared':'unchanged',thread_id:'omt_'+id});
  }
  expect(readIds).toEqual(['om_owner44','om_bot444','om_other44']);
  expect(replies.map(r=>r.id)).toEqual(readIds);
@@ -750,4 +752,193 @@ it('does not silently consume an owner-approved pending device code during ordin
   expect(result(await auth('status'))).toMatchObject({connected:false,pending:true});
   expect(result(await auth('finish'))).toMatchObject({connected:true,renewable:true});expect(exchanges).toBe(1);
  }finally{vi.useRealTimers();}
+});
+
+// No network, credentials or message history. Each simulated reaction has a
+// distinct opaque ID so tests catch wrong-message and wrong-reaction deletes.
+function feedbackFixture(){
+ const calls:string[]=[];
+ let serial=0;
+ const f={calls,id:'om_reply01',failDelete:false,failPost:false,missingId:false,extra:{} as Record<string,unknown>};
+ vi.stubGlobal('fetch',async(url:string,init:RequestInit)=>{
+  if(url.includes('tenant_access_token'))return token();
+  const [,id,operation,rx]=url.split('/messages/').at(-1)!.match(/^([^/]+)\/(reply|reactions)(?:\/(.+))?$/)!;
+  if(operation==='reply'){
+   calls.push('reply '+id);
+   return api({message_id:f.id,...f.extra});
+  }
+  if(init.method==='DELETE'){
+   calls.push('delete '+id+' '+rx);
+   return f.failDelete?Response.json({code:231010}):api({});
+  }
+  const emoji=JSON.parse(String(init.body)).reaction_type.emoji_type;
+  calls.push('add '+id+' '+emoji);
+  if(f.failPost)return Response.json({code:231002});
+  return f.missingId?api({}):api({reaction_id:'r/'+(++serial)});
+ });
+ return f;
+}
+const feedbackReply=async(message_id:string,outcome?:string,extra={})=>
+ result(await tool('feishu_reply',{message_id,text:'Fixture '+(outcome??'plain'),outcome,...extra}));
+const progressRow=(id:string)=>db.prepare('SELECT stage,reaction,reply,problem FROM progress WHERE id=?').get(deliveryKey(env,id,'progress'));
+
+it('moves OnIt to the actual bot response, not a sibling, then only to the newest progress response',async()=>{
+ const f=feedbackFixture(),a='om_task01',b='om_task02';
+ await authorize(a);await authorize(b);
+ await setProgress(env,a,'running');await setProgress(env,b,'running');
+ const sibling=progressRow(b);
+ f.calls.length=0;
+ expect((await feedbackReply(a,'running')).feedback).toBe('running');
+ expect(progressRow(a)?.reply).not.toContain(f.id);
+ await setProgress(env,a,'writing');
+ await feedbackReply(a,'running');
+ f.id='om_reply02';
+ await feedbackReply(a,'codex');
+ f.id='om_reply01';
+ await feedbackReply(a,'running');
+ f.id='om_reply03';
+ await feedbackReply(a);
+ expect((await feedbackReply(a,'done')).feedback).toBe('done');
+ await feedbackReply(a,'thinking');
+ expect(progressRow(b)).toEqual(sibling);
+ expect(f.calls.filter(c=>!c.startsWith('reply'))).toEqual([
+  'delete om_task01 r%2F3','add om_reply01 OnIt',
+  'delete om_reply01 r%2F5','add om_reply02 OnIt',
+  'delete om_reply02 r%2F6','add om_task01 DONE'
+ ]);
+});
+it.each(['failed','waiting'])('cleans only the matching bot OnIt before %s',async(outcome)=>{
+ const f=feedbackFixture(),id='om_anchor1';
+ await authorize(id);
+ await feedbackReply(id,'thinking');
+ f.id='om_reply02';
+ await feedbackReply(id,outcome);
+ expect(f.calls).toEqual([
+  'add om_anchor1 CheckMark','reply om_anchor1','delete om_anchor1 r%2F1','add om_reply01 OnIt',
+  'reply om_anchor1','delete om_reply01 r%2F2',outcome==='waiting'?'add om_reply02 OKR':'add om_anchor1 CrossMark'
+ ]);
+ f.calls.length=0;
+ f.id='om_reply01';
+ await feedbackReply(id,'running');
+ expect(f.calls).toEqual(['reply om_anchor1']);
+ if(outcome==='waiting'){
+  await track(env,incoming('om_confirm1','确认','om_reply02'),Date.now(),Date.now(),'fixture');
+  expect(f.calls.filter(c=>c.startsWith('delete'))).toEqual(['delete om_reply02 r%2F3']);
+ }
+});
+it('retains bot reaction and exact anchor on delete failure without adding or resending',async()=>{
+ const f=feedbackFixture(),id='om_delete1';
+ await authorize(id);
+ await feedbackReply(id,'running');
+ const before=progressRow(id);
+ f.calls.length=0;f.failDelete=true;f.id='om_reply02';
+ expect(await feedbackReply(id,'waiting')).toEqual({message_id:f.id,feedback:'unavailable'});
+ expect(f.calls).toEqual(['reply om_delete1','delete om_reply01 r%2F2']);
+ expect(progressRow(id)).toEqual({...before,problem:'feishu_231010'});
+ f.failDelete=false;
+ await setProgress(env,id,'failed');
+ expect(f.calls.slice(-2)).toEqual(['delete om_reply01 r%2F2','add om_delete1 CrossMark']);
+});
+it('reports sent but feedback unavailable when the bot reaction is denied; no source fallback',async()=>{
+ const f=feedbackFixture(),id='om_error01';
+ await authorize(id);
+ f.failPost=true;
+ expect(await feedbackReply(id,'running')).toEqual({message_id:f.id,feedback:'unavailable'});
+ expect(f.calls).toEqual(['add om_error01 CheckMark','reply om_error01','delete om_error01 r%2F1','add om_reply01 OnIt']);
+ expect(progressRow(id)).toMatchObject({reaction:null,problem:'feishu_231002'});
+});
+it('rejects unusable reply receipts without touching the source reaction',async()=>{
+ const f=feedbackFixture(),id='om_source8';
+ await authorize(id);
+ for(const bad of [id,'','invalid']){
+  f.id=bad;
+  expect((await feedbackReply(id,'running')).error).toBe('reply_id_unavailable');
+ }
+ expect(f.calls.filter(x=>!x.startsWith('reply'))).toEqual(['add om_source8 CheckMark']);
+ expect(progressRow(id)).toMatchObject({stage:'read',reaction:'r/1'});
+});
+it('keeps reactions on independent source rows even with concurrent plain and progress replies',async()=>{
+ const f=feedbackFixture();
+ await authorize('om_plain01');await authorize('om_action1');
+ await Promise.all([feedbackReply('om_plain01'),feedbackReply('om_action1','running')]);
+ expect(progressRow('om_plain01')).toMatchObject({stage:'answered',reaction:null});
+ expect(progressRow('om_action1')).toMatchObject({stage:'running',reaction:'r/3'});
+ expect(f.calls.filter(c=>c.endsWith('OnIt'))).toEqual(['add om_reply01 OnIt']);
+});
+it('does not guess a reaction ID or stack another marker after an unconfirmed reaction write',async()=>{
+ const f=feedbackFixture(),id='om_unknown1';
+ await authorize(id);
+ f.missingId=true;
+ expect((await feedbackReply(id,'running')).feedback).toBe('unavailable');
+ f.missingId=false;
+ f.id='om_reply02';
+ expect((await feedbackReply(id,'done')).feedback).toBe('unavailable');
+ expect(progressRow(id)?.problem).toBe('reaction_unconfirmed');
+ expect(f.calls.filter(c=>!c.startsWith('reply'))).toEqual([
+  'add om_unknown1 CheckMark','delete om_unknown1 r%2F1','add om_reply01 OnIt'
+ ]);
+});
+it('rejects conflicting source, chat or sender metadata and accepts a matching bot receipt',async()=>{
+ const f=feedbackFixture(),id='om_origin1';
+ await authorize(id);
+ f.calls.length=0;
+ for(const extra of [{chat_id:'oc_elsewhere'},{parent_id:'om_neighbor'},{sender:{sender_type:'user'}},{sender:{sender_type:'app',id:'other'}}]){
+  f.extra=extra;
+  expect((await feedbackReply(id,'running')).feedback).toBe('unavailable');
+ }
+ expect(f.calls.filter(c=>!c.startsWith('reply'))).toEqual([]);
+ f.extra={parent_id:id,chat_id:'oc_fixture',sender:{sender_type:'app',id:'fixture'}};
+ expect((await feedbackReply(id,'running')).feedback).toBe('running');
+ expect(f.calls.slice(-2)).toEqual(['delete om_origin1 r%2F1','add om_reply01 OnIt']);
+});
+it('locks concurrent duplicate receipts to one move, and does not resurrect read on ingress replay',async()=>{
+ const f=feedbackFixture(),id='om_duplicate';
+ await authorize(id);
+ await Promise.all([feedbackReply(id,'running'),feedbackReply(id,'running')]);
+ await track(env,incoming(id),Date.now(),Date.now(),'fixture');
+ expect(f.calls.filter(c=>!c.startsWith('reply'))).toEqual([
+  'add om_duplicate CheckMark','delete om_duplicate r%2F1','add om_reply01 OnIt'
+ ]);
+});
+it('uses the real thread child for progress and the exact incoming message for completion',async()=>{
+ const f=feedbackFixture(),id='om_child01';
+ await authorize(id,'group');
+ f.extra={thread_id:'omt_thread',root_id:'om_threadroot',parent_id:'om_threadroot',chat_id:'oc_fixture'};
+ await feedbackReply(id,'running',{reply_in_thread:true});
+ f.id='om_reply02';
+ await feedbackReply(id,'done',{reply_in_thread:true});
+ expect(f.calls).toEqual([
+  'add om_child01 CheckMark','reply om_child01','delete om_child01 r%2F1','add om_reply01 OnIt',
+  'reply om_child01','delete om_reply01 r%2F2','add om_child01 DONE'
+ ]);
+});
+it('does not clear a newer task marker on a replayed waiting receipt',async()=>{
+ const f=feedbackFixture(),id='om_resumed';
+ await authorize(id);
+ await feedbackReply(id,'waiting');
+ await track(env,incoming('om_accept1','允许',f.id),Date.now(),Date.now(),'fixture');
+ f.id='om_reply02';
+ await feedbackReply(id,'running');
+ f.id='om_reply01';
+ f.calls.length=0;
+ await feedbackReply(id,'waiting');
+ expect(f.calls).toEqual(['reply om_resumed']);
+ expect(progressRow(id)?.stage).toBe('running');
+});
+it('returns a confirmed ordinary reply even when deleting CheckMark fails and never retries the send',async()=>{
+ const f=feedbackFixture(),id='om_receipt1';
+ await authorize(id);f.failDelete=true;
+ expect(await feedbackReply(id)).toEqual({message_id:f.id,feedback:'unavailable'});
+ expect(f.calls).toEqual(['add om_receipt1 CheckMark','reply om_receipt1','delete om_receipt1 r%2F1']);
+ expect(progressRow(id)).toMatchObject({stage:'read',reaction:'r/1',problem:'feishu_231010'});
+});
+it('rejects corrupt or swapped encrypted anchors before any delete or new reaction',async()=>{
+ const f=feedbackFixture(),a='om_task09',b='om_task10';
+ await authorize(a);await authorize(b);await feedbackReply(a,'running');
+ db.prepare('UPDATE progress SET reply=? WHERE id=?').run(progressRow(a)!.reply!,deliveryKey(env,b,'progress'));
+ f.calls.length=0;f.id='om_reply09';
+ expect((await feedbackReply(b,'failed')).feedback).toBe('unavailable');
+ expect(f.calls).toEqual(['reply om_task10']);
+ expect(progressRow(a)).toMatchObject({stage:'running',reaction:'r/3'});
+ expect(progressRow(b)).toMatchObject({stage:'read',reaction:'r/2'});
 });
