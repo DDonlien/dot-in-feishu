@@ -4,6 +4,8 @@ export interface Env {
   FEISHU_OBSERVATIONS?:string;
   FEISHU_OBSERVATION_TENANT?:string;
   FEISHU_DIRECT_ONLY?:string;
+  // Explicitly approved group for owner-only direct quoted images; off by default.
+  FEISHU_OWNER_QUOTED_IMAGES_GROUP?:string;
   APP_ID:string;
   FEISHU_APP_SECRET:string;
   FEISHU_ENCRYPT_KEY:string; FEISHU_VERIFY_TOKEN:string;

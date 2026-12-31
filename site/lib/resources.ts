@@ -8,7 +8,8 @@ const maxBytes=2*1024*1024;
 const keyPattern=/^[A-Za-z0-9_-]{1,256}$/;
 type Kind='image'|'file'|'audio'|'video';
 type Resource={kind:Kind,key:string};
-type Source={message_id:string,msg_type:string,chat_id?:string,body:{content:string},thread_id?:string,root_id?:string,parent_id?:string};
+type Source={message_id:string,msg_type:string,chat_id?:string,body:{content:string},thread_id?:string,root_id?:string,parent_id?:string,
+ sender?:{id?:string;sender_type?:string},mentions?:unknown[]};
 const record=(value:unknown):Record<string,unknown>|undefined=>
  value!==null&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
 
@@ -24,7 +25,7 @@ export async function getSource(env:Env,id:string){
 function parse(raw:string):unknown{
  try{return JSON.parse(raw)}catch{return raw}
 }
-export function resources(msg:Source):Resource[]{
+export function resources(msg:Source,originalImagesOnly=false):Resource[]{
  const raw=parse(msg.body.content),body=record(raw);
  if(!body)throw new Failure('malformed_message_content');
  const list:Resource[]=[];
@@ -46,7 +47,7 @@ export function resources(msg:Source):Resource[]{
     for(const node of row){
      const item=record(node);
      if(item?.tag==='img')add('image',item.image_key);
-     if(item?.tag==='media'){add('video',item.file_key);add('image',item.image_key);}
+     if(item?.tag==='media'&&!originalImagesOnly){add('video',item.file_key);add('image',item.image_key);}
     }
    }
    break;
@@ -96,14 +97,49 @@ export function imageType(bytes:Buffer):string|undefined{
 }
 const audioTypes=new Set(['audio/wav','audio/x-wav','audio/mpeg','audio/mp4','audio/ogg','audio/webm','audio/aac','audio/opus']);
 const videoTypes=new Set(['video/mp4','video/quicktime','video/webm','video/mpeg']);
-export async function readResource(env:Env,id:string,index:number,imagesOnly=false){
- const {msg,token}=await getSource(env,id);
- const list=resources(msg).filter(r=>!imagesOnly||r.kind==='image');
+// Resolve only a direct parent or one direct reply by this app. Do not use
+// root_id (the topic root can be unrelated), adjacent messages, or supplied keys.
+async function quotedImageSource(env:Env,id:string){
+ const {msg,token,chat,chatKind}=await scopedSource(env,id);
+ if(chatKind!=='group'||!env.FEISHU_OWNER_QUOTED_IMAGES_GROUP||chat!==env.FEISHU_OWNER_QUOTED_IMAGES_GROUP)
+  throw new Failure('quoted_image_group_not_enabled');
+ const valid=(value:unknown):value is string=>typeof value==='string'&&/^om_[A-Za-z0-9_-]{5,128}$/.test(value);
+ if(!valid(msg.parent_id)||msg.parent_id===id||(msg.thread_id&&msg.parent_id===msg.root_id))throw new Failure('explicit_image_quote_required');
+ const readExact=async(parent:string)=>{
+  const item=(await api(env,'im/v1/messages/'+parent,undefined,token)).data?.items?.find((m:Source)=>m.message_id===parent);
+  if(!item||item.deleted||item.recalled||item.chat_id!==chat||typeof item.body?.content!=='string')
+   throw new Failure('quoted_image_unavailable');
+  return item as Source;
+ };
+ let original=await readExact(msg.parent_id);
+ if(original.sender?.sender_type==='app'&&(original.sender.id===env.APP_ID||original.sender.id===env.BOT_ID)){
+  // Direct user reply to this bot, whose own direct parent must be the image.
+  if(!valid(original.parent_id)||original.parent_id===id||original.parent_id===original.message_id||
+   (original.thread_id&&original.parent_id===original.root_id))
+   throw new Failure('explicit_image_quote_required');
+  original=await readExact(original.parent_id);
+ }else{
+  // Direct quote of owner's image, with a real bot mention on the accepted source.
+  const mentioned=Array.isArray(msg.mentions)&&msg.mentions.some(value=>{
+   const m=record(value);
+   return m?.id_type==='open_id'&&m.id===env.BOT_ID;
+  });
+  if(!mentioned)throw new Failure('explicit_bot_mention_required');
+ }
+ if(original.sender?.sender_type!=='user'||original.sender.id!==env.SENDER_ID)
+  throw new Failure('quoted_image_not_owner_message');
+ if(!['image','post'].includes(original.msg_type))throw new Failure('quoted_image_unavailable');
+ return {msg:original,token};
+}
+export async function readResource(env:Env,id:string,index:number,imagesOnly=false,quoted=false){
+ if(quoted&&!imagesOnly)throw new Failure('quoted_image_only');
+ const {msg,token}=quoted?await quotedImageSource(env,id):await getSource(env,id);
+ const list=resources(msg,quoted).filter(r=>!imagesOnly||r.kind==='image');
  if(!list.length)throw new Failure('unsupported_or_missing_message_resource');
  const item=list[index];
  if(!item)throw new Failure('invalid_resource_index');
  const type=item.kind==='image'?'image':'file';
- const r=await fetch('https://open.feishu.cn/open-apis/im/v1/messages/'+id+'/resources/'+encodeURIComponent(item.key)+'?type='+type,
+ const r=await fetch('https://open.feishu.cn/open-apis/im/v1/messages/'+msg.message_id+'/resources/'+encodeURIComponent(item.key)+'?type='+type,
   {headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(12000)});
  if(!r.ok){await r.body?.cancel().catch(()=>null);throw new Failure('feishu_resource_http_'+r.status);}
  const declared=(r.headers.get('content-type')??'').split(';')[0].trim().toLowerCase();

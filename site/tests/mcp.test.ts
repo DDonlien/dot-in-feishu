@@ -170,6 +170,77 @@ it('reads only source-authorized standalone and rich-post images, rejecting malf
  expect(fetched.some(x=>x.includes('/resources/nested'))).toBe(false);
 });
 
+it('reads only explicitly bound owner quoted images in the one enabled group, never adjacent messages',async()=>{
+ const png=Buffer.from([137,80,78,71,13,10,26,10,0,0,0,0]);
+ const calls:string[]=[];
+ const sourceId='om_request1',imageId='om_picture1',botId='om_botquote';
+ const owner={id:'sender',sender_type:'user'};
+ const source={message_id:sourceId,chat_id:'oc_fixture',msg_type:'text',sender:owner,
+  parent_id:imageId,root_id:undefined as string|undefined,thread_id:undefined as string|undefined,
+  mentions:[{id:'bot',id_type:'open_id'}],body:{content:'{"text":"this image"}'}};
+ const picture={message_id:imageId,chat_id:'oc_fixture',msg_type:'image',sender:owner,
+  deleted:false,recalled:false,body:{content:'{"image_key":"img_quote"}'}};
+ const bot={message_id:botId,chat_id:'oc_fixture',msg_type:'text',sender:{id:'fixture',sender_type:'app'},
+  parent_id:imageId,root_id:undefined as string|undefined,thread_id:undefined as string|undefined,body:{content:'{"text":"image"}'}};
+ vi.stubGlobal('fetch',async(url:string)=>{
+  if(url.includes('tenant_access_token'))return token();
+  if(url.endsWith('/reactions'))return api({reaction_id:'fixture'});
+  calls.push(url);
+  if(url.includes('/resources/'))return new Response(png,{headers:{'content-type':'image/png'}});
+  const item=[source,picture,bot].find(m=>url.endsWith('/messages/'+m.message_id));
+  return api({items:item?[item]:[]});
+ });
+ const read=()=>tool('feishu_read_image',{message_id:sourceId,quoted:true});
+ const downloads=()=>calls.filter(c=>c.includes('/resources/')).length;
+ expect(result(await read())).toEqual({error:'not_received_or_expired'});
+ await authorize(sourceId,'group');
+ expect(result(await read())).toEqual({error:'quoted_image_group_not_enabled'});
+ env.FEISHU_OWNER_QUOTED_IMAGES_GROUP='oc_othergroup';
+ expect(result(await read())).toEqual({error:'quoted_image_group_not_enabled'});
+ env.FEISHU_OWNER_QUOTED_IMAGES_GROUP='oc_fixture';
+ source.chat_id='oc_foreign';
+ expect(result(await read())).toEqual({error:'not_verified_source_chat'});
+ source.chat_id='oc_fixture';source.sender={id:'guest',sender_type:'user'};
+ expect(result(await read())).toEqual({error:'not_owner_message'});
+ source.sender=owner;
+ expect((await read()).content[0].type).toBe('image');
+ expect(calls.at(-1)).toMatch(/om_picture1\/resources\/img_quote\?type=image$/);
+ expect(result(await tool('feishu_read_image',{message_id:imageId,quoted:true}))).toEqual({error:'not_received_or_expired'});
+ expect(result(await tool('feishu_read_image',{message_id:sourceId}))).toEqual({error:'unsupported_or_missing_message_resource'});
+ expect((await tool('feishu_read_image',{message_id:sourceId,quoted:true,image_key:'img_other'})).isError).toBe(true);
+ const unchanged=downloads();
+ picture.sender={id:'someone',sender_type:'user'};
+ expect(result(await read())).toEqual({error:'quoted_image_not_owner_message'});
+ picture.sender=owner;picture.chat_id='oc_foreign';
+ expect(result(await read())).toEqual({error:'quoted_image_unavailable'});
+ picture.chat_id='oc_fixture';picture.recalled=true;
+ expect(result(await read())).toEqual({error:'quoted_image_unavailable'});
+ picture.recalled=false;picture.deleted=true;
+ expect(result(await read())).toEqual({error:'quoted_image_unavailable'});
+ picture.deleted=false;picture.msg_type='file';
+ expect(result(await read())).toEqual({error:'quoted_image_unavailable'});
+ picture.msg_type='post';picture.body.content='{"content":[[{"tag":"media","image_key":"img_thumb"}]]}';
+ expect(result(await read())).toEqual({error:'unsupported_or_missing_message_resource'});
+ picture.msg_type='image';picture.body.content='{"image_key":"img_quote"}';
+ source.mentions=[];
+ expect(result(await read())).toEqual({error:'explicit_bot_mention_required'});
+ source.parent_id='';source.root_id=imageId;
+ expect(result(await read())).toEqual({error:'explicit_image_quote_required'});
+ source.parent_id=imageId;source.thread_id='omt_fixture';
+ expect(result(await read())).toEqual({error:'explicit_image_quote_required'});
+ source.thread_id=undefined;source.root_id=undefined;
+ source.parent_id=botId;bot.sender.id='foreignbot';
+ expect(result(await read())).toEqual({error:'explicit_bot_mention_required'});
+ expect(downloads()).toBe(unchanged);
+ bot.sender.id='fixture';
+ expect((await read()).content[0].type).toBe('image');
+ expect(calls.at(-1)).toMatch(/om_picture1\/resources\/img_quote\?type=image$/);
+ bot.parent_id='';bot.root_id=imageId;
+ expect(result(await read())).toEqual({error:'explicit_image_quote_required'});
+ expect(downloads()).toBe(unchanged+1);
+ expect(calls.every(c=>!c.includes('/messages?'))).toBe(true);
+});
+
 it('lists only the authorized source group tabs and preserves internal tab URIs',async()=>{
  let returnedChat='oc_fixture';
  const calls:string[]=[];

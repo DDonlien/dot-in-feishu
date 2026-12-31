@@ -59,6 +59,7 @@ try {
 | 机密 | `FEISHU_APP_SECRET`、`FEISHU_ENCRYPT_KEY`、`FEISHU_VERIFY_TOKEN` | 同一应用的 App Secret、Encrypt Key、Verification Token |
 | 机密 | `SUBSCRIPTION_ENCRYPTION_KEY` | 用安全随机源新生成 32 字节，标准 Base64 编码后直接存入机密。升级保留原值，否则原订阅及授权无法解密 |
 | 可选变量 | `FEISHU_DIRECT_ONLY` | 加密 Webhook 收发通过后可置 `true`，拒绝旧接收包，仍允许原样转发的加密事件。长连接需关闭 |
+| 可选变量 | `FEISHU_OWNER_QUOTED_IMAGES_GROUP` | 默认未设置；仅获主人明确许可后填写该部署内唯一获准群的 chat ID。仅允许明确引用的本人图片；清除即可关闭，不改变订阅或其他群权限 |
 
 已有项目也可以仅将事件密钥对留空。发布后由主人在正式站点 `/setup/webhook` 登录，核对 App ID，在 15 分钟内同时提交 Encrypt Key 和 Verification Token，确认显示「已加密保存」。该模式使用现有订阅主密钥加密后存入该项目 D1，轮换时须成对更新。环境机密优先，若只设置了其中一项，站点拒绝接收事件，不能与数据库记录混搭。App Secret 仍须由 Sites 机密管理。
 
