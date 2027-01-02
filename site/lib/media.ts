@@ -17,7 +17,7 @@ const src=target.extend({conversation_id:z.string().regex(/^oc_[a-zA-Z0-9_-]{1,1
 const session=src.extend({transfer_id:sha});
 export const uploadArgs=src.extend({filename:name,size:z.number().int().min(1).max(MAX_FILE),sha256:sha,
  kind:z.enum(['image','video','audio','file']),mime:z.string().max(100).regex(/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/),
- duration_ms:z.number().int().positive().max(2147483647).optional(),reply_in_thread:z.boolean().default(false)});
+ duration_ms:z.number().int().positive().max(2147483647).optional(),mixed_text:z.string().min(1).max(4000).refine(t=>!!t.trim()&&!/\x00/.test(t)).optional(),reply_in_thread:z.boolean().default(false)});
 export const appendArgs=session.extend({offset:z.number().int().min(0).max(MAX_FILE),sha256:sha,data_base64:z.string().min(4).max(PUT*4/3)});
 export const sendArgs=session.extend({sha256:sha});
 export const downloadArgs=src.extend({index:z.number().int().min(0).max(999).default(0)});
@@ -27,7 +27,7 @@ type Source=z.infer<typeof src>;
 type Session=z.infer<typeof session>;
 type Upload=z.infer<typeof uploadArgs>;
 type Row={id:string,scope:string,state:string,meta:string,size:number,expires:number};
-type Receipt={message_id:string,thread_id?:string,sha256:string};
+type Receipt={message_id:string,thread_id?:string,sha256:string,mixed_text_sha256?:string};
 function fail(code:string):never{throw new Failure(code)}
 const sum=(b:Uint8Array)=>createHash('sha256').update(b).digest('hex');
 const scope=(env:Env,i:Source)=>deliveryKey(env,canonical([env.APP_ID,env.OWNER_USER_ID,env.SENDER_ID,env.BOT_ID,i.conversation_id,i.message_id]),'media');
@@ -73,6 +73,7 @@ async function part(env:Env,id:string,n:number){
  return Buffer.from(await open(env,key,r.body),'base64');
 }
 function check(i:Upload,head?:Buffer){
+ if(i.mixed_text!==undefined&&i.kind!=='image')fail('mixed_requires_image');
  if(i.kind==='image'){
   if(i.size>MAX_IMAGE)fail('image_too_large');
   const ext=i.filename.split('.').pop()?.toLowerCase()??'';
@@ -97,7 +98,11 @@ export async function beginUpload(env:Env,i:Upload){
  const id=deliveryKey(env,canonical([scope(env,i),i.sha256,i.kind,data.reply_in_thread]),'media-upload');
  await reserve(env,id,i,i.size,JSON.stringify(data),'pending');
  const row=await job(env,{...i,transfer_id:id});
- if(row.state==='sent')return {state:'sent',receipt:JSON.parse(await open(env,id,row.meta))};
+ if(row.state==='sent'){
+  const receipt=JSON.parse(await open(env,id,row.meta)) as Receipt;
+  if(receipt.mixed_text_sha256!==(i.mixed_text===undefined?undefined:sum(Buffer.from(i.mixed_text))))fail('upload_metadata_changed');
+  return {state:'sent',receipt};
+ }
  if(row.state!=='pending')fail('check_previous_delivery');
  if(canonical(JSON.parse(await open(env,id,row.meta)))!==canonical(data))fail('upload_metadata_changed');
  return {transfer_id:id,chunk_size:PUT,expires_at:row.expires,state:row.state};
@@ -164,13 +169,14 @@ export async function sendMedia(env:Env,i:z.infer<typeof sendArgs>){
  await timing(env,i.message_id,'sending').catch(()=>null);
  try{
   const response=await api(env,'im/v1/messages/'+i.message_id+'/reply',{
-   msg_type:meta.kind==='video'?'media':meta.kind,content:JSON.stringify(content),
+   msg_type:meta.mixed_text!==undefined?'post':meta.kind==='video'?'media':meta.kind,
+   content:JSON.stringify(meta.mixed_text===undefined?content:{zh_cn:{content:[[{tag:'text',text:meta.mixed_text}],[{tag:'img',image_key:content.image_key}]]}}),
    ...(meta.reply_in_thread?{reply_in_thread:true}:{}),uuid:r.id.slice(0,48)
   },token);
   const data=response.data;
   if(!target.shape.message_id.safeParse(data?.message_id).success||data.chat_id&&data.chat_id!==i.conversation_id||
      msg.thread_id&&data.thread_id&&data.thread_id!==msg.thread_id)fail('invalid_receipt');
-  const receipt:Receipt={message_id:data.message_id,sha256:i.sha256,...(data.thread_id?{thread_id:data.thread_id}:{})};
+  const receipt:Receipt={message_id:data.message_id,sha256:i.sha256,...(meta.mixed_text!==undefined?{mixed_text_sha256:sum(Buffer.from(meta.mixed_text))}:{}),...(data.thread_id?{thread_id:data.thread_id}:{})};
   await env.DB.prepare("UPDATE media_jobs SET state='sent',meta=? WHERE id=?").bind(await seal(env,r.id,JSON.stringify(receipt)),r.id).run();
   await Promise.allSettled([timing(env,i.message_id,'sent'),setProgress(env,i.message_id,'clear'),remember(env,i.conversation_id,data.message_id,data.thread_id)]);
   return {state:'sent',...receipt};
@@ -271,7 +277,7 @@ export async function stagedFile(env:Env,i:Session&{sha256:string}){
  const r=await job(env,i);
  if(r.state!=='pending'||r.size<1||r.size>MAX_FILE)fail('invalid_cloud_upload');
  const meta=uploadArgs.parse(JSON.parse(await open(env,r.id,r.meta)));
- if(scope(env,meta)!==r.scope||meta.size!==r.size||meta.sha256!==i.sha256)fail('invalid_upload_binding');
+ if(scope(env,meta)!==r.scope||meta.size!==r.size||meta.sha256!==i.sha256||meta.mixed_text!==undefined)fail('invalid_upload_binding');
  const bytes=new Uint8Array(r.size);
  for(let p=0;p<r.size;p+=PUT){
   const b=await part(env,r.id,p/PUT);

@@ -13,10 +13,10 @@ const check=result=>{
  return value;
 };
 export function localInfo(path){return read('inspect',path)}
-export async function stageFile(call,{message_id,conversation_id},path,{kind,mime,duration_ms=0,reply_in_thread=false}){
+export async function stageFile(call,{message_id,conversation_id},path,{kind,mime,duration_ms=0,reply_in_thread=false,mixed_text}){
  const ctx={message_id,conversation_id};
  const info=localInfo(path);
- const start=check(await call('feishu_upload_begin',{...ctx,...info,kind,mime,...(duration_ms?{duration_ms}:{}),reply_in_thread}));
+ const start=check(await call('feishu_upload_begin',{...ctx,...info,kind,mime,...(mixed_text===undefined?{}:{mixed_text}),...(duration_ms?{duration_ms}:{}),reply_in_thread}));
  if(start.state==='sent')return start;
  const {transfer_id,chunk_size}=start;
  if(!Number.isSafeInteger(chunk_size)||chunk_size<=0||chunk_size>196608)throw Error('invalid_chunk_size');

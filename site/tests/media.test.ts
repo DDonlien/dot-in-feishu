@@ -238,3 +238,33 @@ it('rejects anonymous, malformed and untrusted media operations',async()=>{
  log.source.msg_type='merge_forward';
  expect((await call('download_begin',{})).error).toBe('invalid_resource_index');
 });
+
+it('mixed text and original image produce one native post in existing topic; no standalone send, repeated receipt only',async()=>{
+ const log=await fixture(png,'image',true);
+ const caption='原始布景图\n可复制文本 <at user_id="all">literal</at>';
+ const job=await prepare(png,{filename:'scene.png',mime:'image/png',kind:'image',mixed_text:caption});
+ expect(log.replies).toHaveLength(0);
+ expect(await call('upload_reply',job)).toMatchObject({state:'sent',message_id:'om_receipt'});
+ expect(await call('upload_reply',job)).toMatchObject({state:'sent',message_id:'om_receipt'});
+ expect(log.replies).toHaveLength(1);expect(log.uploads).toHaveLength(1);
+ expect(log.replies[0]).toMatchObject({msg_type:'post',reply_in_thread:true});
+ expect(JSON.parse(log.replies[0].content)).toEqual({zh_cn:{content:[[{tag:'text',text:caption}],[{tag:'img',image_key:'img_ready'}]]}});
+ expect(sha(Buffer.from(await (log.uploads[0].get('image') as File).arrayBuffer()))).toBe(job.sha256);
+ const info={filename:'scene.png',mime:'image/png',kind:'image',size:png.length,sha256:sha(png)};
+ expect((await call('upload_begin',{...info,mixed_text:'changed'})).error).toBe('upload_metadata_changed');
+ expect((await call('upload_begin',info)).error).toBe('upload_metadata_changed');
+ expect(log.replies).toHaveLength(1);
+});
+it('mixed upload rejects non-image, foreign conversation, unverified sender and uncertain duplicate',async()=>{
+ const log=await fixture(png,'image',true);
+ const info={filename:'scene.png',mime:'image/png',kind:'image',size:png.length,sha256:sha(png),mixed_text:'copyable'};
+ expect((await call('upload_begin',{...info,filename:'a.bin',mime:'application/octet-stream',kind:'file'})).error).toBe('mixed_requires_image');
+ expect((await call('upload_begin',{...info,conversation_id:'oc_other'})).error).toBe('source_chat_mismatch');
+ log.source.sender.id='guest';
+ expect((await call('upload_begin',info)).error).toBe('not_owner_message');
+ log.source.sender.id='sender';
+ const job=await prepare(png,info);log.lost=true;
+ expect((await call('upload_reply',job)).error).toBe('reply_uncertain_verify_history_do_not_retry');
+ expect((await call('upload_reply',job)).error).toBe('check_previous_delivery');
+ expect(log.replies).toHaveLength(1);expect(log.uploads).toHaveLength(1);
+});
