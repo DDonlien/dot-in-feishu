@@ -13,7 +13,7 @@ const check=result=>{
  return value;
 };
 export function localInfo(path){return read('inspect',path)}
-export async function stageFile(call,{message_id,conversation_id},path,{kind,mime,duration_ms=0,reply_in_thread=false,mixed_text}){
+export async function stageFile(call,{message_id,conversation_id},path,{kind,mime,duration_ms=0,reply_in_thread=false,mixed_text=/** @type {string|undefined} */(undefined)}){
  const ctx={message_id,conversation_id};
  const info=localInfo(path);
  const start=check(await call('feishu_upload_begin',{...ctx,...info,kind,mime,...(mixed_text===undefined?{}:{mixed_text}),...(duration_ms?{duration_ms}:{}),reply_in_thread}));
